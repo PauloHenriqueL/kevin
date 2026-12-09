@@ -2518,3 +2518,13 @@ coordenador de perto e tratar o atrito observado como bug de modelagem.
 **R4 — Custo de token cresce com a expansão do catálogo.** Aulas com muitos
 blocos geram contexto maior que o de hoje. Mitigação na Demanda 3: medir tokens,
 otimizar o prompt, e reavaliar se aula com muitos blocos estourar o orçamento.
+
+**Correção do Roteiro (09/12/2026), depois do 1º teste em sala (sessão 41):** o
+Kevin largou o BeCalendar, ensinou "cat" com "repitam duas vezes" e parou depois
+de anunciar "vamos reforçar rapidinho". Causa: o Roteiro era somado ao bloco de
+execução do Playground, e o "repetir duas vezes" vencia as 7 rodadas. Agora o
+Roteiro **substitui** o bloco de execução (papel e idioma continuam), traz os
+próprios RECURSOS e manda toda fala terminar numa instrução ou pergunta
+concreta; se não entender o professor, pede para repetir sem mudar de etapa.
+Ainda aberto: com o Roteiro, o CONTEXTO DA AULA DE HOJE continua sendo a 1ª fala
+do professor.

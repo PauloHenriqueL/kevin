@@ -967,6 +967,9 @@ class LiveTest(BasePlayground):
         com = self.client.post(url, {'voz': 'grok'}, content_type='application/json').json()['instrucoes']
         self.assertIn('ROTEIRO BEBELINGUE', com)
         self.assertIn('MODO AO VIVO', com)
+        self.assertIn('=== SEQUÊNCIA PARA ENSINAR UM TERMO ===', sem)
+        self.assertNotIn('=== SEQUÊNCIA PARA ENSINAR UM TERMO ===', com)
+        self.assertNotIn('duas vezes', com)
 
     def test_ferramenta_ao_vivo_usa_o_mesmo_executor(self):
         r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/ferramenta/',

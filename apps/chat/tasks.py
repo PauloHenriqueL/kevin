@@ -76,9 +76,16 @@ def _montar_contexto_playground(conversa):
     """
     turma = conversa.turma
     tg = turma.tg if turma else None
-    partes = [tg.get_system_prompt_playground() if tg else montar_prompt_playground()]
     if (conversa.estado or {}).get('roteiro'):
-        partes.append(PLAYGROUND_ROTEIRO)
+        # O Roteiro substitui o bloco de execução: somados, o "repetir duas
+        # vezes" do Playground vencia as 7 rodadas do método (sessão 41).
+        partes = [montar_prompt_playground(
+            papel=tg.playground_papel if tg else '',
+            idioma=tg.playground_idioma if tg else '',
+            execucao=PLAYGROUND_ROTEIRO,
+        )]
+    else:
+        partes = [tg.get_system_prompt_playground() if tg else montar_prompt_playground()]
 
     if turma:
         partes.append(
