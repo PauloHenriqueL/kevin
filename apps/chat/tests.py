@@ -936,6 +936,27 @@ class LiveTest(BasePlayground):
                              content_type='application/json')
         self.assertEqual(r.status_code, 502)
 
+    @patch('apps.chat.live.httpx.post')
+    def test_sessao_grok_usa_chave_do_ambiente_e_devolve_a_sessao_para_o_telao(self, post):
+        post.return_value = self._resposta(200, {'value': 'xai_x', 'expires_at': 1})
+        with self.settings(GROK_API_KEY='xai-fake'):
+            r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/',
+                                 {'motor': 'grok', 'voz_grok': 'rex'}, content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['grok']['value'], 'xai_x')
+        self.assertEqual(post.call_args.kwargs['headers']['Authorization'], 'Bearer xai-fake')
+        sessao = r.json()['sessao']
+        self.assertEqual(sessao['voice'], 'rex')
+        self.assertIsNone(sessao['turn_detection'])  # D62
+        self.assertIn('MODO AO VIVO', sessao['instructions'])
+        self.assertIn('mostrar_no_quadro', [f['name'] for f in sessao['tools']])
+
+    def test_sessao_grok_sem_chave_vira_502(self):
+        with self.settings(GROK_API_KEY=''):
+            r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/',
+                                 {'motor': 'grok'}, content_type='application/json')
+        self.assertEqual(r.status_code, 502)
+
     def test_ferramenta_ao_vivo_usa_o_mesmo_executor(self):
         r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/ferramenta/',
                              {'nome': 'mostrar_no_quadro', 'argumentos': '{"texto": "lion"}'},

@@ -1,4 +1,5 @@
 import logging
+import re
 
 from django.http import HttpResponse
 from rest_framework import generics, permissions, status
@@ -499,6 +500,7 @@ class LiveSessaoView(APIView):
     """
     POST /api/chat/conversas/<id>/live/sessao/
     body: {"voz": "openai"|"kevin", "modelo": "gpt-realtime-2.1", "voz_openai": "marin"}
+       ou {"motor": "grok", "voz_grok": "leo"}
 
     Devolve o token efêmero da OpenAI (o navegador abre o WebRTC direto com
     ela) e, na voz do Kevin, também um token de uso único da ElevenLabs.
@@ -511,6 +513,8 @@ class LiveSessaoView(APIView):
         conversa = _conversa_do_professor(request, pk)
         if not conversa:
             return _nao_encontrada()
+        if request.data.get('motor') == 'grok':
+            return self._grok(request, conversa)
         voz = request.data.get('voz') if request.data.get('voz') in live.VOZES else 'openai'
         modelo = request.data.get('modelo')
         modelo = modelo if modelo in live.MODELOS else live.modelo_padrao()
@@ -532,6 +536,23 @@ class LiveSessaoView(APIView):
             logger.error('Live indisponível (conversa=%s): %s', conversa.id, exc)
             return Response({'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(corpo)
+
+    def _grok(self, request, conversa):
+        from . import live
+
+        voz_grok = str(request.data.get('voz_grok') or '')
+        voz_grok = voz_grok if re.fullmatch(r'[\w-]{1,64}', voz_grok) else live.VOZ_GROK_PADRAO
+        try:
+            token = live.criar_token_grok()
+        except live.LiveIndisponivel as exc:
+            logger.error('Grok indisponível (conversa=%s): %s', conversa.id, exc)
+            return Response({'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response({
+            'motor': 'grok',
+            'grok': token,
+            'sessao': live.config_sessao_grok(conversa, voz_grok),
+            'historico': live.historico_recente(conversa),
+        })
 
 
 class LiveTokenVozView(APIView):

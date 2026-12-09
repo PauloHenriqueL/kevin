@@ -12,6 +12,12 @@ Duas vozes, para comparar:
 - `kevin`: o modelo responde em TEXTO, e o telão manda o texto, conforme vai
   chegando, para o WebSocket de streaming da ElevenLabs com a voz do Kevin.
 
+Grok (teste do colega, 09/12/2026): mesma ideia, mas por WebSocket
+(`wss://api.x.ai/v1/realtime`), com o áudio em PCM 24 kHz indo e voltando
+pelo próprio socket. O token do Grok não leva a sessão: o telão manda a
+configuração no `session.update` assim que conecta. A chave é do ambiente
+(`GROK_API_KEY`), não do Plano, porque é só teste.
+
 Prompt e ferramentas são os mesmos do modo tradicional (fonte única: tasks.py
 e ferramentas.py); aqui só se acrescenta o trecho sobre falar em tempo real.
 """
@@ -23,6 +29,9 @@ from django.conf import settings
 from .ferramentas import ferramentas_do_modo
 from .tasks import _montar_contexto
 
+GROK_MODELO = 'grok-voice-latest'
+# Voz masculina padrão; aceita qualquer id da lista do Grok ou de voz clonada.
+VOZ_GROK_PADRAO = 'leo'
 MODELOS = ('gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-realtime-2', 'gpt-realtime')
 VOZES = ('openai', 'kevin')
 VOZES_OPENAI = ('marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse')
@@ -98,6 +107,40 @@ def criar_token_openai(plano, sessao: dict) -> dict:
         raise LiveIndisponivel(f'OpenAI recusou o token ({resposta.status_code}): {resposta.text[:300]}')
     dados = resposta.json()
     return {'value': dados['value'], 'expires_at': dados.get('expires_at'), 'model': sessao['model']}
+
+
+def config_sessao_grok(conversa, voz_grok: str) -> dict:
+    """Sessão do Grok, no formato do `session.update` dele. Microfone fechado (D62):
+    sem detecção de turno; o telão faz o commit quando o professor solta o botão."""
+    return {
+        'instructions': instrucoes(conversa, 'grok'),
+        'voice': voz_grok,
+        'turn_detection': None,
+        'audio': {
+            'input': {
+                'format': {'type': 'audio/pcm', 'rate': 24000},
+                'transcription': {'language_hint': 'pt-BR'},
+            },
+            'output': {'format': {'type': 'audio/pcm', 'rate': 24000}},
+        },
+        'tools': ferramentas_realtime(conversa),
+    }
+
+
+def criar_token_grok() -> dict:
+    chave = getattr(settings, 'GROK_API_KEY', '')
+    if not chave:
+        raise LiveIndisponivel('GROK_API_KEY não configurada.')
+    resposta = httpx.post(
+        'https://api.x.ai/v1/realtime/client_secrets',
+        headers={'Authorization': f'Bearer {chave}'},
+        json={'expires_after': {'seconds': 300}},
+        timeout=15,
+    )
+    if resposta.status_code != 200:
+        raise LiveIndisponivel(f'Grok recusou o token ({resposta.status_code}): {resposta.text[:300]}')
+    dados = resposta.json()
+    return {'value': dados['value'], 'expires_at': dados.get('expires_at'), 'model': GROK_MODELO}
 
 
 def criar_token_elevenlabs(plano) -> dict:

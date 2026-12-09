@@ -109,6 +109,8 @@ TEMPLATES = [
 # template cai em static/ e quem tem os arquivos localmente segue trabalhando.
 # Ver Demanda 19 em docs/demandas.md.
 KEVIN_ASSETS_BASE_URL = config('KEVIN_ASSETS_BASE_URL', default='')
+# Teste do Grok no modo ao vivo (?live=1&motor=grok). Vazio: o Grok não conecta.
+GROK_API_KEY = config('GROK_API_KEY', default='')
 
 WSGI_APPLICATION = 'config.wsgi.application'
 

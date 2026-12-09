@@ -12,6 +12,11 @@
  *   voz=kevin  → o modelo responde em texto, e cada pedaço vai para o WebSocket
  *                de streaming da ElevenLabs com a voz do Kevin (PCM 24 kHz).
  *
+ * Motor Grok (motor=grok, teste de 09/12/2026): mesma conversa, mas por
+ * WebSocket com a API em tempo real do Grok. O áudio vai e volta como PCM
+ * 24 kHz em base64 pelo próprio socket; a voz é do Grok (voz_grok=leo, ou o
+ * id de uma voz clonada). Os eventos seguem o formato da OpenAI.
+ *
  * Microfone fechado (D62): o turno abre quando o professor aperta o botão de
  * falar e fecha quando ele solta. "Mãos livres" liga a detecção de turno do
  * servidor, para comparar.
@@ -24,10 +29,19 @@
   // Fim do turno: espera os últimos pacotes de áudio chegarem antes do commit,
   // senão a última sílaba do professor fica de fora.
   const CAUDA_DO_TURNO_MS = 150;
+  const GROK_REALTIME = 'wss://api.x.ai/v1/realtime?model=';
+  const TAXA_PCM = 24000;
+  // Captura do microfone para o Grok: o AudioContext já roda a 24 kHz, então
+  // basta repassar as amostras; a conversão para PCM 16 bits é na thread principal.
+  const CAPTURA_WORKLET = `registerProcessor('captura-pcm', class extends AudioWorkletProcessor {
+    process(entradas) { const c = entradas[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; }
+  });`;
 
   const L = {
     g: null,                 // ganchos do kevin_chat.js
     voz: 'openai',
+    motor: 'openai',
+    ws: null, capturando: false, transcricao: '',
     pc: null, dc: null, mic: null, track: null, audioOut: null,
     ctx: null, analisador: null,
     ok: false,
@@ -38,6 +52,7 @@
 
   // ── utilitários ──
   function enviar(evento) {
+    if (L.ws) { if (L.ws.readyState === WebSocket.OPEN) L.ws.send(JSON.stringify(evento)); return; }
     if (L.dc && L.dc.readyState === 'open') L.dc.send(JSON.stringify(evento));
   }
 
@@ -84,12 +99,22 @@
   // ── conexão ──
   async function iniciar() {
     const cfgLive = L.g.cfg;
-    L.voz = cfgLive.voz;
+    L.motor = cfgLive.motor;
+    L.voz = L.motor === 'grok' ? 'grok' : cfgLive.voz;
     try {
       const t0 = performance.now();
       const sessao = await post(L.g.urls.liveSessao, {
-        voz: cfgLive.voz, modelo: cfgLive.modelo || undefined, voz_openai: cfgLive.voz_openai || undefined,
+        motor: L.motor, voz: cfgLive.voz, modelo: cfgLive.modelo || undefined,
+        voz_openai: cfgLive.voz_openai || undefined, voz_grok: cfgLive.voz_grok || undefined,
       });
+      if (L.motor === 'grok') {
+        await conectarGrok(sessao);
+        mandarHistorico(sessao.historico);
+        L.ok = true;
+        window.__kevinLiveConexaoMs = Math.round(performance.now() - t0);
+        console.info('[Live] Grok conectado em', window.__kevinLiveConexaoMs, 'ms', sessao.grok.model, 'voz', sessao.sessao.voice);
+        return true;
+      }
       if (sessao.elevenlabs) {
         L.el.tokens.push(sessao.elevenlabs.token);
         L.el.voiceId = sessao.elevenlabs.voice_id;
@@ -142,14 +167,7 @@
       await L.pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
       await aberto;
 
-      // Continuidade: o que já foi dito nesta conversa entra no contexto.
-      (sessao.historico || []).forEach((m) => enviar({
-        type: 'conversation.item.create',
-        item: {
-          type: 'message', role: m.role,
-          content: [{ type: m.role === 'assistant' ? 'output_text' : 'input_text', text: m.conteudo }],
-        },
-      }));
+      mandarHistorico(sessao.historico);
 
       L.ok = true;
       window.__kevinLiveConexaoMs = Math.round(performance.now() - t0);
@@ -162,12 +180,71 @@
     }
   }
 
+  /** Continuidade: o que já foi dito nesta conversa entra no contexto. */
+  function mandarHistorico(historico) {
+    (historico || []).forEach((m) => enviar({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message', role: m.role,
+        content: [{ type: m.role === 'assistant' ? 'output_text' : 'input_text', text: m.conteudo }],
+      },
+    }));
+  }
+
+  async function conectarGrok(sessao) {
+    L.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: TAXA_PCM });
+    if (L.ctx.state === 'suspended') await L.ctx.resume().catch(() => {});
+    L.analisador = L.ctx.createAnalyser();
+    L.analisador.fftSize = 512;
+    L.analisador.smoothingTimeConstant = 0.6;
+
+    L.mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    const modulo = URL.createObjectURL(new Blob([CAPTURA_WORKLET], { type: 'application/javascript' }));
+    await L.ctx.audioWorklet.addModule(modulo);
+    URL.revokeObjectURL(modulo);
+    const captura = new AudioWorkletNode(L.ctx, 'captura-pcm');
+    captura.port.onmessage = (e) => {
+      if (L.capturando) enviar({ type: 'input_audio_buffer.append', audio: pcmParaBase64(e.data) });
+    };
+    L.ctx.createMediaStreamSource(L.mic).connect(captura);
+
+    L.ws = new WebSocket(GROK_REALTIME + encodeURIComponent(sessao.grok.model),
+      ['xai-client-secret.' + sessao.grok.value]);
+    L.ws.onmessage = (e) => { try { aoEvento(JSON.parse(e.data)); } catch (err) { console.error('[Live] evento', err); } };
+    L.ws.onclose = (e) => { console.warn('[Live] Grok fechou o socket', e.code, e.reason); L.ok = false; };
+    await new Promise((res, rej) => {
+      L.ws.onopen = res;
+      L.ws.onerror = () => rej(new Error('o Grok recusou o WebSocket'));
+      setTimeout(() => rej(new Error('o WebSocket do Grok não abriu')), 10000);
+    });
+    enviar({ type: 'session.update', session: sessao.sessao });
+  }
+
+  function pcmParaBase64(amostras) {
+    const bytes = new Uint8Array(amostras.length * 2);
+    const vista = new DataView(bytes.buffer);
+    for (let i = 0; i < amostras.length; i++) {
+      const v = Math.max(-1, Math.min(1, amostras[i]));
+      vista.setInt16(2 * i, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  function abrirMicrofone(aberto) {
+    if (L.motor === 'grok') L.capturando = aberto;
+    else L.track.enabled = aberto;
+  }
+
   // ── turnos ──
   function falarInicio() {
     if (!L.ok) return;
     interromper();
     enviar({ type: 'input_audio_buffer.clear' });
-    L.track.enabled = true;
+    abrirMicrofone(true);
     L.gravando = true;
     const k = kevin();
     if (k && k.startListeningPose) k.startListeningPose();
@@ -181,7 +258,7 @@
     const k = kevin();
     if (k && k.onAssistantThinking) k.onAssistantThinking();
     setTimeout(() => {
-      L.track.enabled = L.maosLivres;
+      abrirMicrofone(L.maosLivres);
       enviar({ type: 'input_audio_buffer.commit' });
       enviar({ type: 'response.create' });
     }, CAUDA_DO_TURNO_MS);
@@ -231,7 +308,7 @@
       enviar({
         type: 'response.create',
         response: {
-          conversation: 'none',
+          ...(L.motor === 'grok' ? {} : { conversation: 'none' }),
           instructions: 'Diga exatamente esta frase, palavra por palavra, sem acrescentar nada: "' + texto + '"',
         },
       });
@@ -242,7 +319,8 @@
     const r = L.resposta;
     if (r && !r.terminou) {
       r.cancelada = true;
-      enviar({ type: 'response.cancel' });
+      // O Grok não documenta o cancel: lá, basta calar o áudio que já chegou.
+      if (L.motor !== 'grok') enviar({ type: 'response.cancel' });
     }
     if (L.voz === 'openai' && L.falando) enviar({ type: 'output_audio_buffer.clear' });
     elParar();
@@ -253,6 +331,11 @@
   function alternarMaosLivres() {
     if (!L.ok) return false;
     L.maosLivres = !L.maosLivres;
+    if (L.motor === 'grok') {
+      enviar({ type: 'session.update', session: { turn_detection: L.maosLivres ? { type: 'server_vad' } : null } });
+      abrirMicrofone(L.maosLivres);
+      return L.maosLivres;
+    }
     enviar({
       type: 'session.update',
       session: {
@@ -278,13 +361,17 @@
         if (L.maosLivres) { L.g.marcarFimFala(); L.pensando = true; }
         break;
 
-      case 'conversation.item.input_audio_transcription.completed': {
-        const t = (e.transcript || '').trim();
-        if (t) { L.g.appendMessage('user', '🎤 ' + t); registrar('user', t); }
+      case 'conversation.item.input_audio_transcription.updated':  // Grok: transcrição acumulada
+        L.transcricao = (e.transcript || '').trim();
         break;
-      }
+
+      case 'conversation.item.input_audio_transcription.completed':
+        L.transcricao = (e.transcript || '').trim();
+        mostrarTranscricao();
+        break;
 
       case 'response.created':
+        mostrarTranscricao();
         L.resposta = { id: e.response && e.response.id, chamadas: [], acoesDepois: [], texto: '',
           temFala: false, precisaContinuar: false, cancelada: false, terminou: false };
         if (L.voz === 'kevin') elAbrir();
@@ -298,6 +385,12 @@
         if (L.voz === 'kevin') elTexto(e.delta || '');
         break;
 
+      case 'response.output_audio.delta':  // Grok: o áudio vem pelo socket
+      case 'response.audio.delta':
+        if (r && !r.cancelada && e.delta) tocarPcm(e.delta);
+        break;
+
+      case 'response.audio_transcript.delta':
       case 'response.output_audio_transcript.delta':
         if (!r) break;
         if (!r.temFala) L.g.marcarEtapa('1o_texto');
@@ -306,6 +399,7 @@
         break;
 
       case 'response.output_text.done':
+      case 'response.audio_transcript.done':
       case 'response.output_audio_transcript.done': {
         const texto = (e.text || e.transcript || (r && r.texto) || '').trim();
         if (L.voz === 'kevin') elFechar();
@@ -331,7 +425,7 @@
         break;
 
       case 'error':
-        console.warn('[Live] erro da OpenAI:', e.error);
+        console.warn('[Live] erro do', L.motor, e.error);
         if (e.error && /buffer/i.test(e.error.code || '')) {  // apertou e soltou sem falar
           L.pensando = false;
           const k = kevin();
@@ -339,6 +433,12 @@
         }
         break;
     }
+  }
+
+  function mostrarTranscricao() {
+    const t = L.transcricao;
+    L.transcricao = '';
+    if (t) { L.g.appendMessage('user', '🎤 ' + t); registrar('user', t); }
   }
 
   async function executarFerramenta(callId, nome, argumentos, r) {
@@ -397,11 +497,6 @@
     const ws = new WebSocket(url);
     L.el.ws = ws;
     L.el.fila = [{ text: ' ', voice_settings: { stability: 0.5, similarity_boost: 0.75 } }];
-    if (!L.el.saida) {
-      L.el.saida = L.ctx.createGain();
-      L.el.saida.connect(L.ctx.destination);
-      L.el.saida.connect(L.analisador);
-    }
     ws.onopen = () => { L.el.fila.forEach((m) => ws.send(JSON.stringify(m))); L.el.fila = []; };
     ws.onmessage = (ev) => {
       if (ws !== L.el.ws) return;
@@ -430,16 +525,22 @@
     elMandar({ text: '' });
   }
 
+  /** Toca um pedaço de PCM 16 bits / 24 kHz (ElevenLabs ou Grok), em fila sem emendas. */
   function tocarPcm(b64) {
     const bin = atob(b64);
     const n = bin.length >> 1;
     if (!n) return;
-    const buffer = L.ctx.createBuffer(1, n, 24000);
+    const buffer = L.ctx.createBuffer(1, n, TAXA_PCM);
     const canal = buffer.getChannelData(0);
     for (let i = 0; i < n; i++) {
       let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
       if (v >= 32768) v -= 65536;
       canal[i] = v / 32768;
+    }
+    if (!L.el.saida) {
+      L.el.saida = L.ctx.createGain();
+      L.el.saida.connect(L.ctx.destination);
+      L.el.saida.connect(L.analisador);
     }
     const fonte = L.ctx.createBufferSource();
     fonte.buffer = buffer;
@@ -450,7 +551,7 @@
     L.el.proximo = quando + buffer.duration;
     L.el.fontes.push(fonte);
     fonte.onended = () => { L.el.fontes = L.el.fontes.filter((f) => f !== fonte); };
-    comecarAFalar('live-kevin');
+    comecarAFalar(L.motor === 'grok' ? 'live-grok' : 'live-kevin');
     clearTimeout(L.el.fimTimer);
     L.el.fimTimer = setTimeout(pararDeFalar, (L.el.proximo - agora) * 1000 + 150);
   }

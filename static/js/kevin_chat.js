@@ -53,20 +53,24 @@
   // liga com window.KEVIN_RECURSOS = true.
   const RECURSOS = MODO_PLAYGROUND || window.KEVIN_RECURSOS === true;
   // Modo ao vivo (GPT Live / Realtime), em TESTE: liga pela URL —
-  // ?live=1&voz=openai|kevin&modelo=gpt-realtime-2.1-mini&voz_openai=cedar.
+  // ?live=1&voz=openai|kevin&modelo=gpt-realtime-2.1-mini&voz_openai=cedar,
+  // ou ?live=1&motor=grok&voz_grok=leo.
   // O motor fica em kevin_live.js; aqui só se decide para onde vai cada fala.
   const LIVE_CFG = (() => {
     const p = new URLSearchParams(window.location.search);
     if (p.get('live') !== '1' || window.KEVIN_DEMO_MODE) return null;
     return {
+      motor: p.get('motor') === 'grok' ? 'grok' : 'openai',
+      voz_grok: p.get('voz_grok') || '',
       voz: p.get('voz') === 'kevin' ? 'kevin' : 'openai',
       modelo: p.get('modelo') || '',
       voz_openai: p.get('voz_openai') || '',
     };
   })();
-  // Tela de espera: marca qual versão está escolhida (atual ou Live).
+  // Tela de espera: marca qual versão está escolhida (atual, Live ou Grok).
+  const versaoAtual = !LIVE_CFG ? 'atual' : LIVE_CFG.motor === 'grok' ? 'grok' : 'live';
   document.querySelectorAll('.versao-opcao').forEach((a) => {
-    a.setAttribute('aria-current', (a.dataset.versao === 'live') === !!LIVE_CFG ? 'true' : 'false');
+    a.setAttribute('aria-current', a.dataset.versao === versaoAtual ? 'true' : 'false');
   });
   const liveAtivo = () => !!(LIVE_CFG && window.KevinLive && window.KevinLive.conectado());
   const pg = {

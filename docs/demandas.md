@@ -2347,6 +2347,20 @@ login de produção ou deploy deste branch); a estimativa pelos componentes é
 ~8,5 s no modo atual e ~6 s com push-to-talk. No Live, o áudio não passa pelo
 Render.
 
+### Grok como terceiro motor (09/12/2026), em teste
+
+Um colega mostrou um comparativo em que o Grok começa a falar antes do
+GPT-Live-1 (0,81 s contra 1,34 s), mas acerta um pouco menos em tarefas de
+agente (71,6% contra 74,5% no τ-Voice). Custa US$ 0,08 por minuto de conexão.
+A tela de espera ganhou **Versão Grok (teste)** (`?live=1&motor=grok`,
+`&voz_grok=<id>` para trocar a voz). A conexão é por WebSocket
+(`wss://api.x.ai/v1/realtime`), com o áudio em PCM 24 kHz no próprio socket.
+O prompt, as ferramentas e o histórico são os mesmos. A chave fica em
+`GROK_API_KEY`, no ambiente, e não no Plano. Protocolo conferido direto no
+navegador: `mostrar_no_quadro` foi chamada e o 1º áudio chegou em ~0,6 s após
+o pedido de texto. **Falta** o teste com microfone no app, clonar a voz do
+Kevin no Grok (depende do direito de uso da voz) e cadastrar a chave no Render.
+
 **Local é mais lento que produção** neste app: o `runserver` abre conexão nova
 com o Neon (Ohio) a cada requisição — 1,2 s de conexão + ~0,18 s por query.
 Por isso a fila do celular leva ~1,2 s por busca no local; no Render, na mesma
