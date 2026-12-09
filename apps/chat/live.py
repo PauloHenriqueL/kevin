@@ -30,8 +30,9 @@ from .ferramentas import ferramentas_do_modo
 from .tasks import _montar_contexto
 
 GROK_MODELO = 'grok-voice-latest'
-# Voz masculina padrão; aceita qualquer id da lista do Grok ou de voz clonada.
-VOZ_GROK_PADRAO = 'leo'
+# Voz feminina e animada, a mais próxima de uma voz infantil entre as prontas (o
+# clone da voz do Kevin não está liberado na conta). Aceita qualquer id da lista.
+VOZ_GROK_PADRAO = 'eve'
 MODELOS = ('gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-realtime-2', 'gpt-realtime')
 VOZES = ('openai', 'kevin')
 VOZES_OPENAI = ('marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse')

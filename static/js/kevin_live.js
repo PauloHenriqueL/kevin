@@ -14,7 +14,7 @@
  *
  * Motor Grok (motor=grok, teste de 09/12/2026): mesma conversa, mas por
  * WebSocket com a API em tempo real do Grok. O áudio vai e volta como PCM
- * 24 kHz em base64 pelo próprio socket; a voz é do Grok (voz_grok=leo, ou o
+ * 24 kHz em base64 pelo próprio socket; a voz é do Grok (voz_grok=eve, ou o
  * id de uma voz clonada). Os eventos seguem o formato da OpenAI.
  *
  * Microfone fechado (D62): o turno abre quando o professor aperta o botão de
@@ -328,6 +328,16 @@
     L.pensando = false;
   }
 
+  /** O prompt mudou no servidor (botão Roteiro): troca as instruções sem reconectar. */
+  async function atualizarInstrucoes() {
+    if (!L.ok) return;
+    const { instrucoes } = await post(L.g.urls.liveInstrucoes, { voz: L.voz });
+    enviar({
+      type: 'session.update',
+      session: L.motor === 'grok' ? { instructions: instrucoes } : { type: 'realtime', instructions: instrucoes },
+    });
+  }
+
   function alternarMaosLivres() {
     if (!L.ok) return false;
     L.maosLivres = !L.maosLivres;
@@ -579,5 +589,6 @@
     dizer,
     interromper,
     alternarMaosLivres,
+    atualizarInstrucoes,
   };
 })();

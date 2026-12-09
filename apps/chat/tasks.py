@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # aqui: vem de Aula.get_contexto_completo(), anexado em _montar_contexto().
 from .prompts import (  # noqa: E402  (apos o logger, de proposito)
     PROMPT_PAPEL_PADRAO, PROMPT_IDIOMA_PADRAO, PROMPT_EXECUCAO_PADRAO,
-    montar_prompt, montar_prompt_playground,
+    PLAYGROUND_ROTEIRO, montar_prompt, montar_prompt_playground,
 )
 
 # Nomes antigos mantidos como alias para quem importava daqui (testes, etc.).
@@ -77,6 +77,8 @@ def _montar_contexto_playground(conversa):
     turma = conversa.turma
     tg = turma.tg if turma else None
     partes = [tg.get_system_prompt_playground() if tg else montar_prompt_playground()]
+    if (conversa.estado or {}).get('roteiro'):
+        partes.append(PLAYGROUND_ROTEIRO)
 
     if turma:
         partes.append(

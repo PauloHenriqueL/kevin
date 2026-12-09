@@ -500,7 +500,7 @@ class LiveSessaoView(APIView):
     """
     POST /api/chat/conversas/<id>/live/sessao/
     body: {"voz": "openai"|"kevin", "modelo": "gpt-realtime-2.1", "voz_openai": "marin"}
-       ou {"motor": "grok", "voz_grok": "leo"}
+       ou {"motor": "grok", "voz_grok": "eve"}
 
     Devolve o token efêmero da OpenAI (o navegador abre o WebRTC direto com
     ela) e, na voz do Kevin, também um token de uso único da ElevenLabs.
@@ -553,6 +553,24 @@ class LiveSessaoView(APIView):
             'sessao': live.config_sessao_grok(conversa, voz_grok),
             'historico': live.historico_recente(conversa),
         })
+
+
+class LiveInstrucoesView(APIView):
+    """
+    POST /api/chat/conversas/<id>/live/instrucoes/   body: {"voz": "openai"|"kevin"|"grok"}
+
+    O prompt atual da conversa, para a sessão ao vivo trocar de instruções sem
+    reconectar quando um botão muda o prompt (Roteiro).
+    """
+    permission_classes = [IsProfessor]
+
+    def post(self, request, pk):
+        from . import live
+
+        conversa = _conversa_do_professor(request, pk)
+        if not conversa:
+            return _nao_encontrada()
+        return Response({'instrucoes': live.instrucoes(conversa, str(request.data.get('voz') or ''))})
 
 
 class LiveTokenVozView(APIView):

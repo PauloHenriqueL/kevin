@@ -2361,6 +2361,23 @@ navegador: `mostrar_no_quadro` foi chamada e o 1º áudio chegou em ~0,6 s após
 o pedido de texto. **Falta** o teste com microfone no app, clonar a voz do
 Kevin no Grok (depende do direito de uso da voz) e cadastrar a chave no Render.
 
+### Botão Roteiro no Playground (09/12/2026), em teste
+
+A Bebelingue mandou os modelos de aula (`documento_escola/Kevin AI - modelos de
+aula.docx`): Warm up → Content (vocabulário, gramática, reading, listening,
+writing, CLIL, festival) → Communication → Closure. O professor confirma cada
+passo, e há 7 rodadas de repetição por termo (todos, palmas, baixinho, meninos,
+meninas, cabelo comprido, 4 individuais). O Paulo pediu para **simular no
+Playground** antes de levar ao sistema todo: o botão **Roteiro** grava
+`estado.roteiro` e acrescenta `apps/chat/prompts/playground_roteiro.txt` ao
+prompt. O Roteiro roda **sempre no GPT Live com a voz do Kevin** (pedido do
+Paulo): ligado em outra versão, a página recarrega em `?live=1&voz=kevin&roteiro=1`
+e o Kevin abre o warm up. Já no Live, as instruções trocam sem reconectar
+(`live/instrucoes/`). **As 7 rodadas contradizem a D57** (repete duas vezes) e
+fecham a dúvida da D65. Isso só vale no Playground com o botão ligado; a decisão
+para o sistema todo fica para depois do teste. A voz do Kevin clonada no Grok
+está bloqueada: a API respondeu "Custom voices are not enabled for this team".
+
 **Local é mais lento que produção** neste app: o `runserver` abre conexão nova
 com o Neon (Ohio) a cada requisição — 1,2 s de conexão + ~0,18 s por query.
 Por isso a fila do celular leva ~1,2 s por busca no local; no Render, na mesma

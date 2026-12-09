@@ -18,6 +18,7 @@ urlpatterns = [
     path('controle/<str:token>/comando/', views.ControleComandoView.as_view(), name='controle_comando'),
     # Modo ao vivo (GPT Live / Realtime) — teste
     path('conversas/<int:pk>/live/sessao/', views.LiveSessaoView.as_view(), name='live_sessao'),
+    path('conversas/<int:pk>/live/instrucoes/', views.LiveInstrucoesView.as_view(), name='live_instrucoes'),
     path('conversas/<int:pk>/live/token-voz/', views.LiveTokenVozView.as_view(), name='live_token_voz'),
     path('conversas/<int:pk>/live/ferramenta/', views.LiveFerramentaView.as_view(), name='live_ferramenta'),
     path('conversas/<int:pk>/live/registrar/', views.LiveRegistrarView.as_view(), name='live_registrar'),

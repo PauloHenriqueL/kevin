@@ -957,6 +957,17 @@ class LiveTest(BasePlayground):
                                  {'motor': 'grok'}, content_type='application/json')
         self.assertEqual(r.status_code, 502)
 
+    def test_roteiro_entra_no_prompt_so_quando_ligado(self):
+        url = f'/api/chat/conversas/{self.conversa.id}/live/instrucoes/'
+        sem = self.client.post(url, {'voz': 'grok'}, content_type='application/json').json()['instrucoes']
+        self.assertNotIn('ROTEIRO BEBELINGUE', sem)
+        r = self.client.patch(f'/api/chat/conversas/{self.conversa.id}/estado/', {'roteiro': True},
+                              content_type='application/json')
+        self.assertTrue(r.json()['roteiro'])
+        com = self.client.post(url, {'voz': 'grok'}, content_type='application/json').json()['instrucoes']
+        self.assertIn('ROTEIRO BEBELINGUE', com)
+        self.assertIn('MODO AO VIVO', com)
+
     def test_ferramenta_ao_vivo_usa_o_mesmo_executor(self):
         r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/ferramenta/',
                              {'nome': 'mostrar_no_quadro', 'argumentos': '{"texto": "lion"}'},

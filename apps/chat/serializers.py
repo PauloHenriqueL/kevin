@@ -47,4 +47,5 @@ class AtualizarEstadoSerializer(serializers.Serializer):
     """Botões do professor no Playground (Demanda 20). Só os campos enviados mudam."""
     whisper = serializers.BooleanField(required=False)
     so_ingles = serializers.BooleanField(required=False)
+    roteiro = serializers.BooleanField(required=False)
     quadro = serializers.CharField(required=False, allow_blank=True, max_length=40)

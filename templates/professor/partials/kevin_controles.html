@@ -59,6 +59,17 @@
             </button>
             <span class="call-btn-label">Só inglês</span>
         </div>
+        {% if not aula %}
+        <div class="call-btn-wrap">
+            {# Roteiro (09/12/2026, teste): o Kevin conduz pelo método dos modelos de aula da Bebelingue. #}
+            <button class="btn-musica btn-modo" id="btn-roteiro" type="button" aria-label="Roteiro da Bebelingue" aria-pressed="{{ estado.roteiro|yesno:'true,false' }}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 4h10v16H5V8z"/><path d="M9 4v4H5"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="15" y2="16"/>
+                </svg>
+            </button>
+            <span class="call-btn-label">Roteiro</span>
+        </div>
+        {% endif %}
         <div class="call-btn-wrap">
             <button class="btn-musica" id="btn-musica-pg" type="button" aria-label="Música: escolher ou parar" data-playing="false">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -29,6 +29,9 @@ PLAYGROUND_ABERTURA_PADRAO = _ler('playground_abertura.txt')
 PLAYGROUND_PAPEL_PADRAO = _ler('playground_papel.txt')
 PLAYGROUND_IDIOMA_PADRAO = _ler('playground_idioma.txt')
 PLAYGROUND_EXECUCAO_PADRAO = _ler('playground_execucao.txt')
+# Botão Roteiro (09/12/2026): o método dos modelos de aula da Bebelingue, para
+# testar no Playground antes de levar ao sistema todo. Entra só com estado.roteiro.
+PLAYGROUND_ROTEIRO = _ler('playground_roteiro.txt')
 
 
 def montar_prompt(papel: str = '', idioma: str = '', execucao: str = '') -> str:

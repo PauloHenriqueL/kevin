@@ -54,7 +54,7 @@
   const RECURSOS = MODO_PLAYGROUND || window.KEVIN_RECURSOS === true;
   // Modo ao vivo (GPT Live / Realtime), em TESTE: liga pela URL —
   // ?live=1&voz=openai|kevin&modelo=gpt-realtime-2.1-mini&voz_openai=cedar,
-  // ou ?live=1&motor=grok&voz_grok=leo.
+  // ou ?live=1&motor=grok&voz_grok=eve.
   // O motor fica em kevin_live.js; aqui só se decide para onde vai cada fala.
   const LIVE_CFG = (() => {
     const p = new URLSearchParams(window.location.search);
@@ -1251,6 +1251,12 @@
       } catch (e) {/* segue sem a entrada animada */}
     }
     await conexaoLive;
+    // Veio do botão Roteiro: o Kevin abre o warm up.
+    if (pg.estado.roteiro && new URLSearchParams(window.location.search).get('roteiro') === '1' && liveAtivo()) {
+      if (pg.estado.quadro) pgMostrarNoQuadro(pg.estado.quadro);
+      enviarEvento(ROTEIRO_LIGADO);
+      return;
+    }
     // Página recarregada no meio da sessão: restaura o quadro e não repete a abertura.
     if (pg.temContexto) {
       if (pg.estado.quadro) pgMostrarNoQuadro(pg.estado.quadro);
@@ -1285,6 +1291,35 @@
     enviarEvento(`O professor ${ativo ? 'ativou' : 'desativou'} ${nome} pelo botão.`);
   }
 
+  // O Roteiro roda sempre no GPT Live com a voz do Kevin (pedido do Paulo, 09/12/2026).
+  const ROTEIRO_URL = '?live=1&voz=kevin&roteiro=1';
+  const noGptLive = () => !!(LIVE_CFG && LIVE_CFG.motor === 'openai');
+  const ROTEIRO_LIGADO = 'O professor ligou o Roteiro. Conduza a aula pelo método da Bebelingue, começando pelo warm up.';
+
+  /** Botão Roteiro (só no Playground): liga o método dos modelos de aula da Bebelingue no prompt. */
+  async function pgAlternarRoteiro(btn) {
+    const ativo = !pg.estado.roteiro;
+    try {
+      const r = await fetch(cfg.urls.estado, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+        body: JSON.stringify({ roteiro: ativo }),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (liveAtivo()) await window.KevinLive.atualizarInstrucoes();
+    } catch (err) {
+      console.error('[Playground] roteiro:', err);
+      return;
+    }
+    if (ativo && !noGptLive()) {  // recarrega no GPT Live; o Kevin começa o roteiro ao reconectar
+      window.location.search = ROTEIRO_URL;
+      return;
+    }
+    pg.estado.roteiro = ativo;
+    btn.setAttribute('aria-pressed', ativo ? 'true' : 'false');
+    enviarEvento(ativo ? ROTEIRO_LIGADO : 'O professor desligou o Roteiro. Volte a conduzir o Playground como antes.');
+  }
+
   const modalMusicas = document.getElementById('modal-musicas');
   function pgToggleModalMusicas(abrir) {
     if (modalMusicas) modalMusicas.hidden = !abrir;
@@ -1310,6 +1345,11 @@
     if (btnWhisper) btnWhisper.addEventListener('click', () => pgAlternarModo('whisper'));
     const btnSoIngles = document.getElementById('btn-so-ingles');
     if (btnSoIngles) btnSoIngles.addEventListener('click', () => pgAlternarModo('so_ingles'));
+    const btnRoteiro = document.getElementById('btn-roteiro');
+    if (btnRoteiro) {
+      if (window.KEVIN_DEMO_MODE) btnRoteiro.closest('.call-btn-wrap').hidden = true;
+      else btnRoteiro.addEventListener('click', () => pgAlternarRoteiro(btnRoteiro));
+    }
 
     if (btnMusicaPg) {
       btnMusicaPg.addEventListener('click', () => {
