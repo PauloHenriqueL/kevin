@@ -11,12 +11,19 @@ Duas vozes, para comparar:
   mais rápido, mas não é a voz do Kevin.
 - `kevin`: o modelo responde em TEXTO, e o telão manda o texto, conforme vai
   chegando, para o WebSocket de streaming da ElevenLabs com a voz do Kevin.
+  O modelo da ElevenLabs é o do Plano (`tts_modelo`), o mesmo do modo
+  tradicional. Os modelos v3/v4 (ex.: `eleven_v3_conversational`) não rodam no
+  WebSocket de TTS (`/stream-input` devolve 400): vão pelo de Text-to-Dialogue,
+  com outro protocolo e outro tipo de token (`ttd_websocket`, medido em
+  14/12/2026; a documentação não cita esse tipo).
 
 Grok (teste do colega, 09/12/2026): mesma ideia, mas por WebSocket
 (`wss://api.x.ai/v1/realtime`), com o áudio em PCM 24 kHz indo e voltando
 pelo próprio socket. O token do Grok não leva a sessão: o telão manda a
 configuração no `session.update` assim que conecta. A chave é do ambiente
-(`GROK_API_KEY`), não do Plano, porque é só teste.
+(`GROK_API_KEY`), não do Plano, porque é só teste. Com `voz=kevin`, o telão
+cala o áudio do Grok e manda a transcrição da fala dele para a ElevenLabs,
+como acima (a API do Grok não documenta saída só em texto).
 
 Prompt e ferramentas são os mesmos do modo tradicional (fonte única: tasks.py
 e ferramentas.py); aqui só se acrescenta o trecho sobre falar em tempo real.
@@ -36,9 +43,12 @@ VOZ_GROK_PADRAO = 'eve'
 MODELOS = ('gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-realtime-2', 'gpt-realtime')
 VOZES = ('openai', 'kevin')
 VOZES_OPENAI = ('marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse')
-# Modelo de baixa latência da ElevenLabs para o streaming (TTFB medido: ~0,3 s
-# contra ~0,5 s do multilingual_v2 em /stream e ~1,3 s do MP3 inteiro).
+# Plano sem `tts_modelo`: o de menor latência (TTFB medido: ~0,3 s, contra
+# ~0,5 s do multilingual_v2 em /stream e ~0,9 s do v3_conversational no
+# WebSocket de diálogo).
 ELEVENLABS_MODELO_STREAM = 'eleven_flash_v2_5'
+# Modelos que só existem no WebSocket de Text-to-Dialogue.
+PREFIXOS_DIALOGO = ('eleven_v3', 'eleven_v4')
 
 TRECHO_AO_VIVO = """=== MODO AO VIVO (voz em tempo real) ===
 Você está falando em tempo real com a sala: o que você diz é ouvido na hora.
@@ -110,11 +120,12 @@ def criar_token_openai(plano, sessao: dict) -> dict:
     return {'value': dados['value'], 'expires_at': dados.get('expires_at'), 'model': sessao['model']}
 
 
-def config_sessao_grok(conversa, voz_grok: str) -> dict:
+def config_sessao_grok(conversa, voz_grok: str, voz: str = 'grok') -> dict:
     """Sessão do Grok, no formato do `session.update` dele. Microfone fechado (D62):
-    sem detecção de turno; o telão faz o commit quando o professor solta o botão."""
+    sem detecção de turno; o telão faz o commit quando o professor solta o botão.
+    Com `voz='kevin'` o Grok continua gerando áudio, mas o telão toca a ElevenLabs."""
     return {
-        'instructions': instrucoes(conversa, 'grok'),
+        'instructions': instrucoes(conversa, voz),
         'voice': voz_grok,
         'turn_detection': None,
         'audio': {
@@ -144,12 +155,21 @@ def criar_token_grok() -> dict:
     return {'value': dados['value'], 'expires_at': dados.get('expires_at'), 'model': GROK_MODELO}
 
 
+def protocolo_voz(modelo: str) -> str:
+    """`dialogo` (WebSocket de Text-to-Dialogue) para v3/v4; `tts` (/stream-input) para o resto."""
+    return 'dialogo' if modelo.startswith(PREFIXOS_DIALOGO) else 'tts'
+
+
 def criar_token_elevenlabs(plano) -> dict:
-    """Token de uso único para o WebSocket de streaming (vale ~15 min, uma conexão)."""
+    """Token de uso único para o WebSocket de streaming (vale ~15 min, uma conexão).
+    O tipo do token depende do WebSocket: um não abre o outro."""
     if plano.tts_provider != 'elevenlabs' or not plano.tts_api_key:
         raise LiveIndisponivel('O plano não usa ElevenLabs.')
+    modelo = plano.tts_modelo or ELEVENLABS_MODELO_STREAM
+    protocolo = protocolo_voz(modelo)
+    tipo = 'ttd_websocket' if protocolo == 'dialogo' else 'tts_websocket'
     resposta = httpx.post(
-        'https://api.elevenlabs.io/v1/single-use-token/tts_websocket',
+        f'https://api.elevenlabs.io/v1/single-use-token/{tipo}',
         headers={'xi-api-key': plano.tts_api_key},
         timeout=15,
     )
@@ -158,7 +178,8 @@ def criar_token_elevenlabs(plano) -> dict:
     return {
         'token': resposta.json()['token'],
         'voice_id': plano.tts_voice_id,
-        'model_id': ELEVENLABS_MODELO_STREAM,
+        'model_id': modelo,
+        'protocolo': protocolo,
     }
 
 

@@ -10,12 +10,15 @@
  * Duas vozes (D69 e a voz do Kevin):
  *   voz=openai → fala a fala, voz da OpenAI (o mais rápido).
  *   voz=kevin  → o modelo responde em texto, e cada pedaço vai para o WebSocket
- *                de streaming da ElevenLabs com a voz do Kevin (PCM 24 kHz).
+ *                de streaming da ElevenLabs com a voz do Kevin (PCM 24 kHz), no
+ *                modelo do Plano. v3/v4 (ex.: eleven_v3_conversational) vão pelo
+ *                WebSocket de Text-to-Dialogue; os outros, pelo /stream-input.
  *
  * Motor Grok (motor=grok, teste de 09/12/2026): mesma conversa, mas por
  * WebSocket com a API em tempo real do Grok. O áudio vai e volta como PCM
  * 24 kHz em base64 pelo próprio socket; a voz é do Grok (voz_grok=eve, ou o
- * id de uma voz clonada). Os eventos seguem o formato da OpenAI.
+ * id de uma voz clonada). Os eventos seguem o formato da OpenAI. Com voz=kevin,
+ * o áudio do Grok é ignorado e a transcrição da fala dele vai para a ElevenLabs.
  *
  * Microfone fechado (D62): o turno abre quando o professor aperta o botão de
  * falar e fecha quando ele solta. "Mãos livres" liga a detecção de turno do
@@ -30,6 +33,8 @@
   // senão a última sílaba do professor fica de fora.
   const CAUDA_DO_TURNO_MS = 150;
   const GROK_REALTIME = 'wss://api.x.ai/v1/realtime?model=';
+  const EL_TTS = 'wss://api.elevenlabs.io/v1/text-to-speech/';
+  const EL_DIALOGO = 'wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input';
   const TAXA_PCM = 24000;
   // Captura do microfone para o Grok: o AudioContext já roda a 24 kHz, então
   // basta repassar as amostras; a conversão para PCM 16 bits é na thread principal.
@@ -47,7 +52,7 @@
     ok: false,
     gravando: false, pensando: false, falando: false, maosLivres: false,
     resposta: null,
-    el: { tokens: [], ws: null, fila: [], proximo: 0, fontes: [], fimTimer: null, saida: null, voiceId: '', modelId: '' },
+    el: { tokens: [], ws: null, fila: [], proximo: 0, fontes: [], fimTimer: null, saida: null, voiceId: '', modelId: '', protocolo: 'tts' },
   };
 
   // ── utilitários ──
@@ -100,25 +105,27 @@
   async function iniciar() {
     const cfgLive = L.g.cfg;
     L.motor = cfgLive.motor;
-    L.voz = L.motor === 'grok' ? 'grok' : cfgLive.voz;
+    L.voz = L.motor === 'grok' && cfgLive.voz !== 'kevin' ? 'grok' : cfgLive.voz;
     try {
       const t0 = performance.now();
       const sessao = await post(L.g.urls.liveSessao, {
         motor: L.motor, voz: cfgLive.voz, modelo: cfgLive.modelo || undefined,
         voz_openai: cfgLive.voz_openai || undefined, voz_grok: cfgLive.voz_grok || undefined,
       });
+      if (sessao.elevenlabs) {
+        L.el.tokens.push(sessao.elevenlabs.token);
+        L.el.voiceId = sessao.elevenlabs.voice_id;
+        L.el.modelId = sessao.elevenlabs.model_id;
+        L.el.protocolo = sessao.elevenlabs.protocolo || 'tts';
+      }
       if (L.motor === 'grok') {
         await conectarGrok(sessao);
         mandarHistorico(sessao.historico);
         L.ok = true;
         window.__kevinLiveConexaoMs = Math.round(performance.now() - t0);
-        console.info('[Live] Grok conectado em', window.__kevinLiveConexaoMs, 'ms', sessao.grok.model, 'voz', sessao.sessao.voice);
+        console.info('[Live] Grok conectado em', window.__kevinLiveConexaoMs, 'ms', sessao.grok.model, 'voz',
+          L.voz === 'kevin' ? 'ElevenLabs ' + L.el.modelId : sessao.sessao.voice);
         return true;
-      }
-      if (sessao.elevenlabs) {
-        L.el.tokens.push(sessao.elevenlabs.token);
-        L.el.voiceId = sessao.elevenlabs.voice_id;
-        L.el.modelId = sessao.elevenlabs.model_id;
       }
 
       L.ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -397,7 +404,8 @@
 
       case 'response.output_audio.delta':  // Grok: o áudio vem pelo socket
       case 'response.audio.delta':
-        if (r && !r.cancelada && e.delta) tocarPcm(e.delta);
+        // Grok com voz=kevin: quem fala é a ElevenLabs, a partir da transcrição.
+        if (r && !r.cancelada && e.delta && L.voz !== 'kevin') tocarPcm(e.delta);
         break;
 
       case 'response.audio_transcript.delta':
@@ -406,6 +414,7 @@
         if (!r.temFala) L.g.marcarEtapa('1o_texto');
         r.temFala = true;
         r.texto += e.delta || '';
+        if (L.voz === 'kevin' && !r.cancelada) elTexto(e.delta || '');
         break;
 
       case 'response.output_text.done':
@@ -502,16 +511,20 @@
     const token = L.el.tokens.shift();
     proximoTokenVoz();  // o token é de uso único: já pede o da próxima fala
     if (!token) { console.warn('[Live] sem token da ElevenLabs para esta fala'); return; }
-    const url = 'wss://api.elevenlabs.io/v1/text-to-speech/' + L.el.voiceId + '/stream-input'
-      + '?model_id=' + encodeURIComponent(L.el.modelId) + '&output_format=pcm_24000&single_use_token=' + encodeURIComponent(token);
-    const ws = new WebSocket(url);
+    const consulta = '?model_id=' + encodeURIComponent(L.el.modelId) + '&output_format=pcm_24000&single_use_token=' + encodeURIComponent(token);
+    const dialogo = L.el.protocolo === 'dialogo';
+    const ws = new WebSocket(dialogo ? EL_DIALOGO + consulta : EL_TTS + L.el.voiceId + '/stream-input' + consulta);
     L.el.ws = ws;
-    L.el.fila = [{ text: ' ', voice_settings: { stability: 0.5, similarity_boost: 0.75 } }];
+    // Text-to-Dialogue: a 1ª mensagem registra a voz; o v3 só aceita `stability`.
+    L.el.fila = [dialogo
+      ? { voices: [L.el.voiceId], voice_settings: { stability: 0.5 } }
+      : { text: ' ', voice_settings: { stability: 0.5, similarity_boost: 0.75 } }];
     ws.onopen = () => { L.el.fila.forEach((m) => ws.send(JSON.stringify(m))); L.el.fila = []; };
     ws.onmessage = (ev) => {
       if (ws !== L.el.ws) return;
       const d = JSON.parse(ev.data);
       if (d.audio) tocarPcm(d.audio);
+      else if (d.error) console.warn('[Live] ElevenLabs:', d.error, d.message);
     };
     ws.onerror = (ev) => console.warn('[Live] WebSocket da ElevenLabs', ev);
   }
@@ -525,12 +538,17 @@
 
   function elTexto(pedaco) {
     if (!pedaco) return;
-    elMandar({ text: pedaco });
+    const dialogo = L.el.protocolo === 'dialogo';
+    elMandar(dialogo ? { inputs: [{ text: pedaco, voice_id: L.el.voiceId }] } : { text: pedaco });
     // Fim de frase: gera já, sem esperar acumular mais texto.
-    if (/[.!?…]\s*$/.test(pedaco)) elMandar({ text: ' ', flush: true });
+    if (/[.!?…]\s*$/.test(pedaco)) elMandar(dialogo ? { flush: true } : { text: ' ', flush: true });
   }
 
   function elFechar() {
+    if (L.el.protocolo === 'dialogo') {
+      elMandar({ close_socket: true });  // gera o que sobrou e fecha
+      return;
+    }
     elMandar({ text: ' ', flush: true });
     elMandar({ text: '' });
   }
@@ -561,7 +579,7 @@
     L.el.proximo = quando + buffer.duration;
     L.el.fontes.push(fonte);
     fonte.onended = () => { L.el.fontes = L.el.fontes.filter((f) => f !== fonte); };
-    comecarAFalar(L.motor === 'grok' ? 'live-grok' : 'live-kevin');
+    comecarAFalar(L.motor === 'grok' ? (L.voz === 'kevin' ? 'live-grok-kevin' : 'live-grok') : 'live-kevin');
     clearTimeout(L.el.fimTimer);
     L.el.fimTimer = setTimeout(pararDeFalar, (L.el.proximo - agora) * 1000 + 150);
   }

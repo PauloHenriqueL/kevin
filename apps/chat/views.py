@@ -500,7 +500,7 @@ class LiveSessaoView(APIView):
     """
     POST /api/chat/conversas/<id>/live/sessao/
     body: {"voz": "openai"|"kevin", "modelo": "gpt-realtime-2.1", "voz_openai": "marin"}
-       ou {"motor": "grok", "voz_grok": "eve"}
+       ou {"motor": "grok", "voz_grok": "eve"}  (ou "voz": "kevin": ElevenLabs no lugar da voz do Grok)
 
     Devolve o token efêmero da OpenAI (o navegador abre o WebRTC direto com
     ela) e, na voz do Kevin, também um token de uso único da ElevenLabs.
@@ -542,17 +542,21 @@ class LiveSessaoView(APIView):
 
         voz_grok = str(request.data.get('voz_grok') or '')
         voz_grok = voz_grok if re.fullmatch(r'[\w-]{1,64}', voz_grok) else live.VOZ_GROK_PADRAO
+        voz = 'kevin' if request.data.get('voz') == 'kevin' else 'grok'
         try:
-            token = live.criar_token_grok()
+            corpo = {
+                'motor': 'grok',
+                'voz': voz,
+                'grok': live.criar_token_grok(),
+                'sessao': live.config_sessao_grok(conversa, voz_grok, voz),
+                'historico': live.historico_recente(conversa),
+            }
+            if voz == 'kevin':
+                corpo['elevenlabs'] = live.criar_token_elevenlabs(request.user.professor.escola.plano)
         except live.LiveIndisponivel as exc:
             logger.error('Grok indisponível (conversa=%s): %s', conversa.id, exc)
             return Response({'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
-        return Response({
-            'motor': 'grok',
-            'grok': token,
-            'sessao': live.config_sessao_grok(conversa, voz_grok),
-            'historico': live.historico_recente(conversa),
-        })
+        return Response(corpo)
 
 
 class LiveInstrucoesView(APIView):

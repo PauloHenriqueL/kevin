@@ -54,7 +54,7 @@
   const RECURSOS = MODO_PLAYGROUND || window.KEVIN_RECURSOS === true;
   // Modo ao vivo (GPT Live / Realtime), em TESTE: liga pela URL —
   // ?live=1&voz=openai|kevin&modelo=gpt-realtime-2.1-mini&voz_openai=cedar,
-  // ou ?live=1&motor=grok&voz_grok=eve.
+  // ou ?live=1&motor=grok&voz=kevin (Grok pensa, ElevenLabs fala) / &voz_grok=eve (voz do Grok).
   // O motor fica em kevin_live.js; aqui só se decide para onde vai cada fala.
   const LIVE_CFG = (() => {
     const p = new URLSearchParams(window.location.search);

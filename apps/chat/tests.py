@@ -924,10 +924,36 @@ class LiveTest(BasePlayground):
         r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/', {'voz': 'kevin'},
                              content_type='application/json')
         self.assertEqual(r.status_code, 200)
+        # O modelo da voz é o do Plano (o mesmo do modo tradicional), pelo /stream-input.
         self.assertEqual(r.json()['elevenlabs'], {'token': 'el_1', 'voice_id': 'voz-kevin',
-                                                  'model_id': 'eleven_flash_v2_5'})
+                                                  'model_id': 'eleven_multilingual_v2', 'protocolo': 'tts'})
+        self.assertTrue(post.call_args_list[1].args[0].endswith('/single-use-token/tts_websocket'))
         sessao = post.call_args_list[0].kwargs['json']['session']
         self.assertEqual(sessao['output_modalities'], ['text'])
+
+    @patch('apps.chat.live.httpx.post')
+    def test_voz_kevin_com_v3_vai_pelo_websocket_de_dialogo(self, post):
+        # v3/v4 não abrem no /stream-input (400): Text-to-Dialogue, com token próprio.
+        plano = self.escola_a.plano
+        plano.tts_modelo = 'eleven_v3_conversational'
+        plano.save()
+        post.side_effect = [self._resposta(200, {'value': 'ek_x'}), self._resposta(200, {'token': 'el_1'})]
+        r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/', {'voz': 'kevin'},
+                             content_type='application/json')
+        self.assertEqual(r.json()['elevenlabs']['model_id'], 'eleven_v3_conversational')
+        self.assertEqual(r.json()['elevenlabs']['protocolo'], 'dialogo')
+        self.assertTrue(post.call_args_list[1].args[0].endswith('/single-use-token/ttd_websocket'))
+
+    @patch('apps.chat.live.httpx.post')
+    def test_voz_kevin_sem_modelo_no_plano_usa_o_flash(self, post):
+        plano = self.escola_a.plano
+        plano.tts_modelo = ''
+        plano.save()
+        post.side_effect = [self._resposta(200, {'value': 'ek_x'}), self._resposta(200, {'token': 'el_1'})]
+        r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/', {'voz': 'kevin'},
+                             content_type='application/json')
+        self.assertEqual(r.json()['elevenlabs']['model_id'], 'eleven_flash_v2_5')
+        self.assertEqual(r.json()['elevenlabs']['protocolo'], 'tts')
 
     @patch('apps.chat.live.httpx.post')
     def test_sessao_com_openai_fora_vira_502(self, post):
@@ -950,6 +976,21 @@ class LiveTest(BasePlayground):
         self.assertIsNone(sessao['turn_detection'])  # D62
         self.assertIn('MODO AO VIVO', sessao['instructions'])
         self.assertIn('mostrar_no_quadro', [f['name'] for f in sessao['tools']])
+
+    @patch('apps.chat.live.httpx.post')
+    def test_sessao_grok_com_voz_do_kevin_traz_token_da_elevenlabs(self, post):
+        plano = self.escola_a.plano
+        plano.tts_modelo = 'eleven_v3_conversational'
+        plano.save()
+        post.side_effect = [self._resposta(200, {'value': 'xai_x'}), self._resposta(200, {'token': 'el_1'})]
+        with self.settings(GROK_API_KEY='xai-fake'):
+            r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/live/sessao/',
+                                 {'motor': 'grok', 'voz': 'kevin'}, content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['voz'], 'kevin')
+        self.assertEqual(r.json()['elevenlabs']['model_id'], 'eleven_v3_conversational')
+        self.assertEqual(r.json()['elevenlabs']['protocolo'], 'dialogo')
+        self.assertIn('vira a voz do Kevin', r.json()['sessao']['instructions'])
 
     def test_sessao_grok_sem_chave_vira_502(self):
         with self.settings(GROK_API_KEY=''):
