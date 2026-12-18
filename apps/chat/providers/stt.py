@@ -76,6 +76,9 @@ class OpenAIWhisperProvider(BaseSTTProvider):
         response = client.audio.transcriptions.create(
             model='whisper-1',
             file=audio_file,
+            # Na sala só se fala português com o Kevin. Sem isso o Whisper
+            # adivinha a língua e, em fala curta, devolve russo ou palavra inventada.
+            language='pt',
             response_format='verbose_json',
             temperature=0,
         )

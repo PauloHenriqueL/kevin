@@ -43,6 +43,9 @@
     ttsAbortController: null,   // aborta o fetch do TTS atual
     currentTtsBlobUrl: null,    // URL.revokeObjectURL pra liberar memória
     kevinReady: false,          // true quando kevinChat.init() resolve
+    // Turno da conversa: sobe quando alguém aperta Falar ou liga o ao vivo.
+    // Resposta pedida num turno anterior chega depois e é descartada.
+    turno: 0,
   };
 
   // Playground (Demanda 20): sessão sem aula. Só o que é exclusivo da sessão
@@ -429,6 +432,7 @@
     stream.getTracks().forEach((t) => t.stop());
     state.micStream = null;
     const hasSpeech = !!state.mediaRecorder._hasSpeech;
+    const turno = state.turno;
 
     if (!hasSpeech) {
       if (kevinChat && kevinChat.endListeningPose) kevinChat.endListeningPose();
@@ -475,7 +479,7 @@
       state.isSending = false;
       state.liveErros = 0;  // turno OK: zera a contagem de erros consecutivos
       hideTyping();
-      await pgResponder(data);
+      await pgResponder(data, turno);
       setMicBtnState(state.liveMode ? 'live' : 'idle');
       // Re-checa liveMode DENTRO do callback (privacy: ver acima).
       setTimeout(() => { if (state.liveMode && !state.isRecording) startRecording(); }, 400);
@@ -515,7 +519,7 @@
     }
     if (state.liveMode) return;
     if (state.isRecording) stopRecording();
-    else startRecording();
+    else { interromperKevin(); startRecording(); }
   }
 
   // ───────────── Live mode ─────────────
@@ -532,6 +536,7 @@
       setMicBtnState('idle');
     } else {
       state.liveMode = true;
+      interromperKevin();
       ensureAudioContext();
       // Destrava o AudioContext do TTS AGORA — depois do loop de gravação
       // não tem user gesture pra fazer isso. Sem unlock, o primeiro speaking
@@ -549,6 +554,13 @@
    * de playTTS (qualquer await que retomar depois deste call vai abortar pelo
    * mismatch de token). Limpa o blob URL e devolve o puppet pra standby.
    */
+  /** Alguém vai falar: o Kevin cala na hora e a resposta que estava a caminho é descartada. */
+  function interromperKevin() {
+    state.turno++;
+    state.isSending = false;
+    stopAllAudio();
+  }
+
   function stopAllAudio() {
     // Invalida invocações pendentes — qualquer playTTS que tiver capturado
     // um seq mais antigo vai sair na próxima checagem.
@@ -783,10 +795,11 @@
         resp = demoReply(texto);
       } else {
         state.isSending = true;
+        const turno = state.turno;
         const data = await pgEnviarTeacher(texto);
         state.isSending = false;
         hideTyping();
-        if (await pgResponder(data)) return;
+        if (await pgResponder(data, turno)) return;
       }
     } catch (err) {
       console.error('[Chat] sendTextAndSpeak:', err);
@@ -959,6 +972,7 @@
     }
     state.isSending = true;
     showTyping();
+    const turno = state.turno;
     try {
       const r = await fetch(cfg.urls.mensagemSync, {
         method: 'POST',
@@ -968,7 +982,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
       hideTyping();
-      await pgResponder(data);
+      await pgResponder(data, turno);
     } catch (err) {
       console.error('[Playground] evento:', err);
       hideTyping();
@@ -987,7 +1001,9 @@
    * evento): ações de antes da fala → fala (TTS) → ações de depois.
    * Devolve false se não veio nada para falar nem fazer.
    */
-  async function pgResponder(data) {
+  async function pgResponder(data, turno) {
+    // Alguém começou a falar depois do pedido: o Kevin escuta, não responde.
+    if (turno !== state.turno) return true;
     const resposta = data && data.resposta;
     const texto = resposta && resposta.conteudo;
     const acoes = (resposta && resposta.acoes) || [];
@@ -998,7 +1014,7 @@
       if (kevinChat) kevinChat.onAssistantMessage(texto || '');
       await pgExecutarAntes(acoes);
       // Encerrar no meio (ex.: durante o celebrate): não corta a despedida.
-      if (texto && !pg.encerrando) await playTTS(texto);
+      if (texto && !pg.encerrando && turno === state.turno) await playTTS(texto);
     } finally {
       pg.respondendo = false;
     }
@@ -1103,6 +1119,7 @@
     }
     state.isSending = true;
     showTyping();
+    const turno = state.turno;
     try {
       const r = await fetch(cfg.urls.repetir, {
         method: 'POST',
@@ -1112,7 +1129,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
       hideTyping();
-      await pgResponder(data);
+      await pgResponder(data, turno);
     } catch (err) {
       console.error('[Repetir]', err);
       hideTyping();
@@ -1443,12 +1460,11 @@
       setMicBtnState('recording');
       return;
     }
-    if (state.isSending) return;  // o Kevin ainda está respondendo a fala anterior
     if (state.liveMode) {         // mãos livres ligado: o botão manda mais
       state.liveMode = false;
       stopRecording();
     }
-    stopAllAudio();               // aperta enquanto o Kevin fala = interrompe
+    interromperKevin();
     startRecording({ ptt: true });
   }
 

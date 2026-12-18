@@ -348,6 +348,7 @@
   function alternarMaosLivres() {
     if (!L.ok) return false;
     L.maosLivres = !L.maosLivres;
+    if (L.maosLivres) interromper();  // vai ouvir a sala: o Kevin cala primeiro
     if (L.motor === 'grok') {
       enviar({ type: 'session.update', session: { turn_detection: L.maosLivres ? { type: 'server_vad' } : null } });
       abrirMicrofone(L.maosLivres);
