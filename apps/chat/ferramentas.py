@@ -132,11 +132,6 @@ def regras_do_jogo(atividade):
 
 # ── Executores ───────────────────────────────────────────────────────────────
 
-def _salvar_estado(conversa, **mudancas):
-    conversa.estado = {**(conversa.estado or {}), **mudancas}
-    conversa.save(update_fields=['estado'])
-
-
 def _celebrar(conversa, entrada):
     return Resultado(acao={'tipo': 'celebrar'})
 
@@ -151,7 +146,7 @@ def _mostrar_no_quadro(conversa, entrada):
         # ensino, com hora — o botão Repetir só repete esta, nunca deduz do
         # histórico (guard rail), e só dentro da janela.
         mudancas['ultima_palavra'] = {'texto': texto, 'em': timezone.now().isoformat()}
-    _salvar_estado(conversa, **mudancas)
+    conversa.atualizar_estado(**mudancas)
     return Resultado(acao={'tipo': 'quadro', 'texto': texto})
 
 
@@ -182,7 +177,7 @@ def _trocar_cenario(conversa, entrada):
         )
     if cenario == (conversa.estado or {}).get('cenario'):
         return Resultado(texto_para_ia='O cenário já é esse.')
-    _salvar_estado(conversa, cenario=cenario)
+    conversa.atualizar_estado(cenario=cenario)
     return Resultado(acao={'tipo': 'cenario', 'cenario': cenario})
 
 
@@ -213,12 +208,12 @@ def _iniciar_jogo(conversa, entrada):
             texto_para_ia=f'Jogo "{nome}" não encontrado. Parecidos: {disponiveis}.',
             precisa_continuar=True,
         )
-    _salvar_estado(conversa, jogo_id=atividade.id)
+    conversa.atualizar_estado(jogo_id=atividade.id)
     return Resultado(texto_para_ia=regras_do_jogo(atividade), precisa_continuar=True)
 
 
 def _encerrar_jogo(conversa, entrada):
-    _salvar_estado(conversa, jogo_id=None)
+    conversa.atualizar_estado(jogo_id=None)
     return Resultado()
 
 
@@ -231,7 +226,7 @@ def _modo_booleano(chave_estado, tipo_acao):
         ativo = bool(entrada.get('ativo'))
         if bool((conversa.estado or {}).get(chave_estado)) == ativo:
             return Resultado(texto_para_ia='Já estava assim.')
-        _salvar_estado(conversa, **{chave_estado: ativo})
+        conversa.atualizar_estado(**{chave_estado: ativo})
         return Resultado(acao={'tipo': tipo_acao, 'ativo': ativo})
     return executar
 
