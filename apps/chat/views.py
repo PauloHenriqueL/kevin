@@ -11,6 +11,7 @@ from apps.accounts.permissions import IsProfessor
 
 from .models import Conversa, Mensagem
 from .serializers import (
+    AtualizarEstadoSerializer,
     ConversaDetailSerializer,
     ConversaSerializer,
     EnviarMensagemSerializer,
@@ -76,6 +77,8 @@ class EnviarMensagemView(APIView):
         serializer.is_valid(raise_exception=True)
         tipo = serializer.validated_data['tipo']
 
+        # Evento do sistema ("a música terminou", botão apertado) vale nos dois
+        # modos desde o Épico A (D60); só a aula não grava contexto.
         mensagem = Mensagem.objects.create(
             conversa=conversa,
             role='user',
@@ -128,39 +131,103 @@ class EnviarMensagemView(APIView):
         )
 
 
-class ComandoView(APIView):
+class AtualizarEstadoView(APIView):
     """
-    POST /api/chat/conversas/<id>/comando/   body: {"tipo": "whisper", "ativo": true, "ao_vivo": false}
+    PATCH /api/chat/conversas/<id>/estado/   body: {"whisper": true} etc.
 
-    Botões e eventos da sala, do telão e do celular (Demanda 28). O efeito e a
-    resposta do Kevin são decididos no diretor (diretor.py), não no navegador.
+    Botões do professor (Whisper, Só inglês, limpar o quadro), na aula e no
+    Playground (D60). Grava e devolve o estado; o frontend avisa o Kevin em
+    seguida com um evento, para ele reagir em voz (Demanda 20).
+    """
+    permission_classes = [IsProfessor]
+
+    def patch(self, request, pk):
+        conversa = Conversa.objects.filter(
+            pk=pk,
+            professor=request.user.professor,
+        ).first()
+        if not conversa:
+            return Response(
+                {'detail': 'Conversa não encontrada.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = AtualizarEstadoSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data:
+            conversa.estado = {**(conversa.estado or {}), **serializer.validated_data}
+            conversa.save(update_fields=['estado'])
+        return Response(conversa.estado)
+
+
+class RepetirPalavraView(APIView):
+    """
+    POST /api/chat/conversas/<id>/repetir/
+
+    Botão Repetir (Demanda 24, D59): o Kevin reapresenta a última palavra
+    ensinada. O guard rail fica aqui: a palavra vem do registro feito no
+    momento do ensino (`estado.ultima_palavra`), nunca do histórico, e só
+    dentro da janela de 2 minutos. A IA conduz a reintrodução a partir de um
+    evento que já traz a palavra escrita.
     """
     permission_classes = [IsProfessor]
 
     def post(self, request, pk):
-        from . import diretor
+        from .ferramentas import segundos_restantes_para_repetir
 
-        conversa = _conversa_do_professor(request, pk)
+        conversa = Conversa.objects.filter(
+            pk=pk,
+            professor=request.user.professor,
+        ).first()
         if not conversa:
-            return _nao_encontrada()
-        try:
-            saida = diretor.executar(
-                conversa, str(request.data.get('tipo') or ''), request.data,
-                ao_vivo=request.data.get('ao_vivo') is True,
+            return Response(
+                {'detail': 'Conversa não encontrada.'},
+                status=status.HTTP_404_NOT_FOUND,
             )
-        except diretor.ComandoInvalido as exc:
-            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except diretor.ComandoRecusado as exc:
-            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+
+        registro = (conversa.estado or {}).get('ultima_palavra') or {}
+        if not registro.get('texto'):
+            return Response(
+                {'detail': 'Nenhuma palavra ensinada agora.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if segundos_restantes_para_repetir(conversa) <= 0:
+            return Response(
+                {'detail': 'O tempo para repetir passou.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        palavra = registro['texto']
+        evento = (
+            f'O professor apertou Repetir. Reapresente agora a palavra "{palavra}" '
+            f'perguntando à turma "How do you say {palavra} in English?" e peça para '
+            'repetirem duas vezes.'
+        )
+        if request.data.get('apenas_palavra') is True:
+            # Modo ao vivo: quem fala é o modelo realtime, que recebe o evento
+            # pelo próprio canal. Aqui só a validação da janela (o guard rail).
+            return Response({'palavra': palavra, 'evento': evento})
+        mensagem = Mensagem.objects.create(
+            conversa=conversa,
+            role='user',
+            tipo=Mensagem.TipoChoices.EVENTO,
+            conteudo=evento,
+        )
+        try:
+            resposta = responder_ia_sync(conversa.id)
         except Exception as exc:
-            logger.error('Falha no comando (conversa=%s): %s', conversa.id, exc)
+            logger.error('Falha no Repetir (conversa=%s): %s', conversa.id, exc)
             return Response(
                 {'detail': 'Kevin não conseguiu responder agora.'},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
-        if 'resposta' in saida:
-            saida['resposta'] = MensagemSerializer(saida['resposta']).data
-        return Response(saida)
+        return Response(
+            {
+                'mensagem_user': MensagemSerializer(mensagem).data,
+                'resposta': MensagemSerializer(resposta).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class EnviarAudioView(APIView):
@@ -555,7 +622,7 @@ class LiveFerramentaView(APIView):
 class LiveRegistrarView(APIView):
     """
     POST /api/chat/conversas/<id>/live/registrar/
-    body: {"role": "user"|"assistant", "conteudo": "..."}
+    body: {"role": "user"|"assistant"|"evento", "conteudo": "..."}
 
     Grava no histórico a transcrição de um turno ao vivo, sem chamar a IA. O
     histórico continua inteiro se o professor voltar ao modo tradicional, e a
@@ -565,6 +632,7 @@ class LiveRegistrarView(APIView):
     TIPOS = {
         'user': (Mensagem.RoleChoices.USER, Mensagem.TipoChoices.AUDIO),
         'assistant': (Mensagem.RoleChoices.ASSISTANT, Mensagem.TipoChoices.TEXTO),
+        'evento': (Mensagem.RoleChoices.USER, Mensagem.TipoChoices.EVENTO),
     }
 
     def post(self, request, pk):

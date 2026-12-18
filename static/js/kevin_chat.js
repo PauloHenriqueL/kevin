@@ -76,8 +76,6 @@
     a.setAttribute('aria-current', a.dataset.versao === versaoAtual ? 'true' : 'false');
   });
   const liveAtivo = () => !!(LIVE_CFG && window.KevinLive && window.KevinLive.conectado());
-  // Política de cada comando da sala, servida pelo template (apps/chat/diretor.py).
-  const POLITICAS = window.KEVIN_COMANDOS || {};
   const pg = {
     estado: Object.assign(
       { whisper: false, so_ingles: false, cenario: 'floresta', quadro: '' },
@@ -843,7 +841,8 @@
     await conexaoLive;
     // Página recarregada no meio da aula: restaura o quadro.
     if (pg.estado.quadro) pgMostrarNoQuadro(pg.estado.quadro);
-    sendTextAndSpeak(window.KEVIN_KICKOFF);
+    const kickoff = window.KEVIN_KICKOFF || 'Olá Kevin, o que vamos fazer hoje? Por onde começamos?';
+    sendTextAndSpeak(kickoff);
   }
 
   function toggleDrawer(force) {
@@ -954,78 +953,47 @@
     return enviarMensagemSync(texto);
   }
 
-  /** O Kevin está num turno (pedido, ações ou fala), no modo tradicional ou ao vivo. */
-  function kevinOcupado() {
-    if (liveAtivo()) return ['pensando', 'falando'].includes(window.KevinLive.fase());
-    return !!(state.isSending || pg.respondendo || state.currentTtsBlobUrl);
-  }
-
   /**
-   * Botão ou evento da sala (Demanda 28): vai ao servidor como comando tipado,
-   * e quem decide o efeito e a resposta é ele (apps/chat/diretor.py). Aqui só
-   * se obedece: a política do comando para quando o Kevin está falando
-   * (interrompe, espera a vez ou descarta), depois as ações e a fala que
-   * voltaram. Devolve false se o servidor recusou (409).
+   * Fato da sala para o Kevin ("a música terminou", "o Teacher ligou o
+   * Whisper"): vai como evento, sem bolha de usuário, e a resposta é tratada
+   * como qualquer outra. Espera a vez: não corta a resposta em andamento.
    */
-  async function comando(tipo, dados = {}) {
-    const politica = POLITICAS[tipo];
-    if (!politica) return true;
-    // Sem chave de IA (demo) só a fala gerada fica de fora.
-    if (politica.resposta === 'gerada' && window.KEVIN_DEMO_MODE) return true;
-    if (kevinOcupado()) {
-      if (politica.ao_falar === 'descarta') return true;
-      if (politica.ao_falar === 'interrompe') {
-        interromperKevin();
-        if (liveAtivo()) window.KevinLive.interromper();
-      } else {
-        await pgEsperarVez();
-      }
-    }
-    const aoVivo = liveAtivo();
-    const fala = politica.resposta !== 'silencio';
-    // Mãos livres gravando: descarta o trecho (o professor apertou um botão) e
+  async function enviarEvento(texto) {
+    if (!RECURSOS || window.KEVIN_DEMO_MODE) return;
+    if (liveAtivo()) { window.KevinLive.enviarEvento(texto); return; }
+    await pgEsperarVez();
+    // Ao vivo gravando: descarta o trecho (o professor apertou um botão) e
     // não deixa o mic gravar a própria resposta do Kevin.
-    const reabrirAoVivo = fala && state.liveMode;
-    if (fala) state.isSending = true;
-    if (reabrirAoVivo && state.isRecording) {
+    const reabrirAoVivo = state.liveMode;
+    if (state.isRecording) {
+      state.isSending = true;
       if (state.mediaRecorder) state.mediaRecorder._hasSpeech = false;
       stopRecording();
     }
-    if (politica.resposta === 'gerada' && !aoVivo) showTyping();
+    state.isSending = true;
+    showTyping();
     const turno = state.turno;
     try {
-      const r = await fetch(cfg.urls.comando, {
+      const r = await fetch(cfg.urls.mensagemSync, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-        body: JSON.stringify(Object.assign({ tipo, ao_vivo: aoVivo }, dados)),
+        body: JSON.stringify({ conteudo: texto, tipo: 'evento' }),
       });
-      if (r.status === 409) return false;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
       hideTyping();
-      // As ações espelham o estado que o servidor já gravou: valem mesmo se
-      // alguém começou a falar no meio; a fala, não.
-      await pgExecutarAntes(data.acoes || []);
-      if (!aoVivo) {
-        await pgResponder(data, turno);
-      } else if (turno === state.turno && data.evento) {
-        window.KevinLive.enviarEvento(data.evento);
-      } else if (turno === state.turno && data.resposta) {
-        appendMessage('assistant', data.resposta.conteudo);
-        window.KevinLive.dizer(data.resposta.conteudo);
-      }
+      await pgResponder(data, turno);
     } catch (err) {
-      console.error('[Comando]', tipo, err);
+      console.error('[Playground] evento:', err);
+      hideTyping();
       if (kevinChat) kevinChat.onError();
     } finally {
-      hideTyping();
-      if (fala) state.isSending = false;
+      state.isSending = false;
       if (reabrirAoVivo && state.liveMode && !state.isRecording) {
         setMicBtnState('live');
         setTimeout(() => { if (state.liveMode && !state.isRecording) startRecording(); }, 400);
       }
     }
-    return true;
   }
 
   /**
@@ -1057,14 +1025,13 @@
   /** Espera o Kevin terminar o turno atual (requisição, ações e fala). Teto de 60s. */
   async function pgEsperarVez() {
     const limite = Date.now() + 60000;
-    while (kevinOcupado() && Date.now() < limite) {
+    while ((state.isSending || pg.respondendo || state.currentTtsBlobUrl) && Date.now() < limite) {
       await new Promise((r) => setTimeout(r, 250));
     }
   }
 
   // Ordem FIXA, independente da ordem em que a IA chamou as ferramentas.
-  // `parar` e `roteiro` só vêm de comando (diretor.py).
-  const PG_ORDEM_ANTES = ['parar', 'roteiro', 'whisper', 'so_ingles', 'cenario', 'pay_attention', 'celebrar', 'quadro'];
+  const PG_ORDEM_ANTES = ['whisper', 'so_ingles', 'cenario', 'pay_attention', 'celebrar', 'quadro'];
 
   async function pgExecutarAntes(acoes) {
     for (const tipo of PG_ORDEM_ANTES) {
@@ -1081,23 +1048,6 @@
 
   async function pgExecutar(acao) {
     switch (acao.tipo) {
-      case 'parar':
-        if (pg.musicaTocando) pgFinalizarMusica(null);
-        break;
-      case 'roteiro': {
-        pg.estado.roteiro = !!acao.ativo;
-        const btn = document.getElementById('btn-roteiro');
-        if (btn) btn.setAttribute('aria-pressed', acao.ativo ? 'true' : 'false');
-        if (!acao.ativo) {
-          // Senão um recarregamento com `roteiro=1` na URL ligaria o Roteiro de novo.
-          const url = new URL(window.location.href);
-          url.searchParams.delete('roteiro');
-          window.history.replaceState(null, '', url);
-        }
-        // O prompt mudou no servidor: a sessão ao vivo troca de instruções antes do evento.
-        if (liveAtivo()) await window.KevinLive.atualizarInstrucoes();
-        break;
-      }
       case 'whisper':
         pgAplicarModo('whisper', !!acao.ativo);
         break;
@@ -1126,8 +1076,7 @@
 
   // ── Botão Repetir (Demanda 24, D59) ──
   // Só fica ativo nos 2 minutos depois de uma palavra nova; o servidor valida
-  // a janela de novo e recusa (409) se passou. A IA conduz a reintrodução,
-  // com o evento escrito no servidor (diretor.py).
+  // a janela de novo e recusa (409) se passou. A IA conduz a reintrodução.
   const REPETIR_JANELA_S = 120;
   const btnRepetir = document.getElementById('btn-repetir');
   let repetirTimer = null;
@@ -1146,7 +1095,52 @@
   async function pgRepetir() {
     if (!btnRepetir || btnRepetir.disabled || window.KEVIN_DEMO_MODE) return;
     if (kevinChat && kevinChat.unlockAudio) kevinChat.unlockAudio().catch(() => {});
-    if (!(await comando('repetir'))) pgArmarRepetir(0);
+    if (liveAtivo()) {
+      // Ao vivo: o servidor só valida a janela e devolve a palavra (D59); quem
+      // fala é o modelo realtime, a partir do evento.
+      try {
+        const r = await fetch(cfg.urls.repetir, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+          body: JSON.stringify({ apenas_palavra: true }),
+        });
+        if (r.status === 409) { pgArmarRepetir(0); return; }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        window.KevinLive.enviarEvento((await r.json()).evento);
+      } catch (err) { console.error('[Repetir ao vivo]', err); }
+      return;
+    }
+    await pgEsperarVez();
+    const reabrirAoVivo = state.liveMode;
+    if (state.isRecording) {
+      state.isSending = true;
+      if (state.mediaRecorder) state.mediaRecorder._hasSpeech = false;
+      stopRecording();
+    }
+    state.isSending = true;
+    showTyping();
+    const turno = state.turno;
+    try {
+      const r = await fetch(cfg.urls.repetir, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+      });
+      if (r.status === 409) { pgArmarRepetir(0); hideTyping(); return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      hideTyping();
+      await pgResponder(data, turno);
+    } catch (err) {
+      console.error('[Repetir]', err);
+      hideTyping();
+      if (kevinChat) kevinChat.onError();
+    } finally {
+      state.isSending = false;
+      if (reabrirAoVivo && state.liveMode && !state.isRecording) {
+        setMicBtnState('live');
+        setTimeout(() => { if (state.liveMode && !state.isRecording) startRecording(); }, 400);
+      }
+    }
   }
 
   /** Liga/desliga o overlay e o botão de um modo (Whisper / Só inglês). */
@@ -1223,14 +1217,14 @@
     if (url && audioEl) {
       pg.onMusicaEnded = () => {
         // O <audio> é compartilhado: só conta o fim se ainda for a música.
-        if (pg.musicaTocando && audioEl.src === pg.musicaUrl) pgFinalizarMusica('musica_terminou');
+        if (pg.musicaTocando && audioEl.src === pg.musicaUrl) pgFinalizarMusica('A música terminou.');
       };
       audioEl.addEventListener('ended', pg.onMusicaEnded, { once: true });
     }
   }
 
-  /** Encerra a música. `tipoComando` avisa o Kevin para retomar o tema; null = silêncio. */
-  async function pgFinalizarMusica(tipoComando) {
+  /** Encerra a música. `evento` avisa o Kevin para retomar o tema; null = silêncio. */
+  async function pgFinalizarMusica(evento) {
     if (!pg.musicaTocando) return;
     const audioEl = kevinChat && kevinChat.getAudioElement && kevinChat.getAudioElement();
     if (audioEl && pg.onMusicaEnded) audioEl.removeEventListener('ended', pg.onMusicaEnded);
@@ -1239,9 +1233,9 @@
     if (kevinChat && kevinChat.stopMusica) kevinChat.stopMusica();
     const reabrir = pg.liveAntesDaMusica;
     pg.liveAntesDaMusica = false;
-    // O comando primeiro (o Kevin responde e fala); o ao vivo só reabre depois,
+    // O evento primeiro (o Kevin responde e fala); o ao vivo só reabre depois,
     // para o mic não gravar a fala dele.
-    if (tipoComando) await comando(tipoComando);
+    if (evento) await enviarEvento(evento);
     if (reabrir && !state.liveMode) toggleLiveMode();
   }
 
@@ -1274,10 +1268,10 @@
       } catch (e) {/* segue sem a entrada animada */}
     }
     await conexaoLive;
-    // Veio do botão Roteiro: liga o roteiro e o Kevin abre o warm up.
-    if (new URLSearchParams(window.location.search).get('roteiro') === '1' && !pg.estado.roteiro) {
+    // Veio do botão Roteiro: o Kevin abre o warm up.
+    if (pg.estado.roteiro && new URLSearchParams(window.location.search).get('roteiro') === '1' && liveAtivo()) {
       if (pg.estado.quadro) pgMostrarNoQuadro(pg.estado.quadro);
-      comando('roteiro', { ativo: true });
+      enviarEvento(ROTEIRO_LIGADO);
       return;
     }
     // Página recarregada no meio da sessão: restaura o quadro e não repete a abertura.
@@ -1292,23 +1286,55 @@
     }
   }
 
-  /** Botões Whisper / Só inglês: o servidor grava o estado e devolve o overlay e a fala. */
-  function pgAlternarModo(chave) {
-    comando(chave, { ativo: !pg.estado[chave] });
+  /** Botões Whisper / Só inglês: grava o estado, mostra o overlay e avisa o Kevin. */
+  async function pgAlternarModo(chave) {
+    const ativo = !pg.estado[chave];
+    pgAplicarModo(chave, ativo);
+    if (!window.KEVIN_DEMO_MODE) {
+      try {
+        const r = await fetch(cfg.urls.estado, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+          body: JSON.stringify({ [chave]: ativo }),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+      } catch (err) {
+        console.error('[Playground] estado:', err);
+        pgAplicarModo(chave, !ativo);  // não salvou: desfaz na tela
+        return;
+      }
+    }
+    const nome = chave === 'whisper' ? 'o Everybody Whisper' : 'o No Portuguese Allowed';
+    enviarEvento(`O professor ${ativo ? 'ativou' : 'desativou'} ${nome} pelo botão.`);
   }
 
   // O Roteiro roda sempre no GPT Live com a voz do Kevin (pedido do Paulo, 09/12/2026).
   const ROTEIRO_URL = '?live=1&voz=kevin&roteiro=1';
   const noGptLive = () => !!(LIVE_CFG && LIVE_CFG.motor === 'openai');
+  const ROTEIRO_LIGADO = 'O professor ligou o Roteiro. Conduza a aula pelo método da Bebelingue, começando pelo warm up.';
 
   /** Botão Roteiro (só no Playground): liga o método dos modelos de aula da Bebelingue no prompt. */
-  function pgAlternarRoteiro() {
+  async function pgAlternarRoteiro(btn) {
     const ativo = !pg.estado.roteiro;
-    if (ativo && !noGptLive()) {  // recarrega no GPT Live; o Kevin liga o roteiro ao reconectar
+    try {
+      const r = await fetch(cfg.urls.estado, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+        body: JSON.stringify({ roteiro: ativo }),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (liveAtivo()) await window.KevinLive.atualizarInstrucoes();
+    } catch (err) {
+      console.error('[Playground] roteiro:', err);
+      return;
+    }
+    if (ativo && !noGptLive()) {  // recarrega no GPT Live; o Kevin começa o roteiro ao reconectar
       window.location.search = ROTEIRO_URL;
       return;
     }
-    comando('roteiro', { ativo });
+    pg.estado.roteiro = ativo;
+    btn.setAttribute('aria-pressed', ativo ? 'true' : 'false');
+    enviarEvento(ativo ? ROTEIRO_LIGADO : 'O professor desligou o Roteiro. Volte a conduzir o Playground como antes.');
   }
 
   const modalMusicas = document.getElementById('modal-musicas');
@@ -1327,7 +1353,8 @@
       btnRepetir.addEventListener('click', pgRepetir);
     }
 
-    // Atenção: o Kevin acena e chama a turma com a fala fixa do servidor.
+    // Atenção: o Kevin chama a turma com a própria voz (ElevenLabs), via IA.
+    // Sem IA (demo), fica só o gesto.
     const btnAtencao = document.getElementById('btn-pay-attention');
     if (btnAtencao) btnAtencao.addEventListener('click', acaoAtencao);
 
@@ -1338,12 +1365,12 @@
     const btnRoteiro = document.getElementById('btn-roteiro');
     if (btnRoteiro) {
       if (window.KEVIN_DEMO_MODE) btnRoteiro.closest('.call-btn-wrap').hidden = true;
-      else btnRoteiro.addEventListener('click', pgAlternarRoteiro);
+      else btnRoteiro.addEventListener('click', () => pgAlternarRoteiro(btnRoteiro));
     }
 
     if (btnMusicaPg) {
       btnMusicaPg.addEventListener('click', () => {
-        if (pg.musicaTocando) pgFinalizarMusica('musica_parada');
+        if (pg.musicaTocando) pgFinalizarMusica('O professor parou a música.');
         else pgToggleModalMusicas(true);
       });
     }
@@ -1369,8 +1396,9 @@
           pgTocarMusica(musica ? musica.url : '', nome);
           return;
         }
-        if (nome) comando('musica', { nome });
-        else comando('ukulele');
+        enviarEvento(nome
+          ? `O professor escolheu a música "${nome}".`
+          : 'O professor vai cantar uma música com a turma; acompanhe só com o ukulele.');
       });
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && !modalMusicas.hidden) pgToggleModalMusicas(false);
@@ -1406,10 +1434,14 @@
     }
   }
 
-  /** Atenção: o gesto e a fala fixa vêm do servidor, sem IA (diretor.py). */
+  /** Atenção: o Kevin acena e chama a turma com a própria voz, via IA (sem IA, só o gesto). */
   function acaoAtencao() {
     if (kevinChat && kevinChat.unlockAudio) kevinChat.unlockAudio().catch(() => {});
-    comando('atencao');
+    if (window.KEVIN_DEMO_MODE) {
+      if (kevinChat && kevinChat.waveHello) kevinChat.waveHello();
+      return;
+    }
+    enviarEvento('O professor apertou o botão Atenção: use pay_attention e chame a atenção da turma, numa frase curta e animada.');
   }
 
   // ───────────── Falar por push-to-talk (D62) ─────────────
@@ -1524,16 +1556,20 @@
     repetir: pgRepetir,
     whisper: () => pgAlternarModo('whisper'),
     so_ingles: () => pgAlternarModo('so_ingles'),
-    parar: () => comando('parar'),
+    parar: () => {
+      if (liveAtivo()) window.KevinLive.interromper();
+      stopAllAudio();
+      if (pg.musicaTocando) pgFinalizarMusica(null);
+    },
   };
 
-  function executarComando(pedido) {
-    const fn = COMANDOS_TELAO[pedido.tipo];
+  function executarComando(comando) {
+    const fn = COMANDOS_TELAO[comando.tipo];
     if (!fn) return;
     // Em ordem, mas sem esperar o Kevin terminar de falar: falar_fim precisa
     // valer logo depois de falar_inicio.
     ctl.executando = ctl.executando.then(() => {
-      try { fn(); } catch (e) { console.error('[Controle] comando', pedido, e); }
+      try { fn(); } catch (e) { console.error('[Controle] comando', comando, e); }
     });
   }
 

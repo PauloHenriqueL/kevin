@@ -340,15 +340,21 @@ class ContextoSessaoTest(BasePlayground):
         self.conversa.refresh_from_db()
         self.assertEqual(self.conversa.contexto, 'Farm animals')
 
-    def test_evento_nao_entra_pela_mensagem(self):
-        # Demanda 28: o texto do evento é escrito no servidor (diretor.py), nunca no telão.
+    @patch('apps.chat.views.responder_ia_sync')
+    def test_evento_e_aceito_na_conversa_de_aula_sem_gravar_contexto(self, responder):
+        # Épico A (D60): botões da aula também viram evento para a IA.
+        responder.side_effect = lambda conversa_id: Mensagem.objects.create(
+            conversa_id=conversa_id, role='assistant', conteudo='Eyes on me!')
+        aula = Conversa.objects.create(professor=self.prof)
         r = self.client.post(
-            f'/api/chat/conversas/{self.conversa.id}/mensagem/?sync=1',
+            f'/api/chat/conversas/{aula.id}/mensagem/?sync=1',
             data=_json.dumps({'conteudo': 'O professor apertou Atenção.', 'tipo': 'evento'}),
             content_type='application/json',
         )
-        self.assertEqual(r.status_code, 400)
-        self.assertFalse(self.conversa.mensagens.exists())
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(aula.mensagens.filter(tipo='evento').count(), 1)
+        aula.refresh_from_db()
+        self.assertEqual(aula.contexto, '')
 
 
 class MontagemContextoPlaygroundTest(BasePlayground):
@@ -579,8 +585,7 @@ class RepetirTest(BasePlayground):
     """Botão Repetir (Demanda 24, D59): palavra registrada no ensino, janela de 2 min."""
 
     def _repetir(self, conversa):
-        return self.client.post(f'/api/chat/conversas/{conversa.id}/comando/', {'tipo': 'repetir'},
-                                content_type='application/json')
+        return self.client.post(f'/api/chat/conversas/{conversa.id}/repetir/')
 
     def test_mostrar_no_quadro_registra_a_ultima_palavra(self):
         ferramentas.executar(self.conversa, 'mostrar_no_quadro', {'texto': 'book'})
@@ -595,19 +600,17 @@ class RepetirTest(BasePlayground):
         self.conversa.refresh_from_db()
         self.assertEqual(self.conversa.estado['ultima_palavra']['texto'], 'book')
 
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_repetir_dentro_da_janela_manda_a_palavra_no_evento(self, get_provider):
-        get_provider.return_value.chat.return_value = ('Book! Repeat: book!', [])
+    @patch('apps.chat.views.responder_ia_sync')
+    def test_repetir_dentro_da_janela_manda_a_palavra_no_evento(self, responder):
+        responder.side_effect = lambda conversa_id: Mensagem.objects.create(
+            conversa_id=conversa_id, role='assistant', conteudo='Book! Repeat: book!')
         ferramentas.executar(self.conversa, 'mostrar_no_quadro', {'texto': 'book'})
         r = self._repetir(self.conversa)
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.status_code, 201)
         self.assertEqual(r.json()['resposta']['conteudo'], 'Book! Repeat: book!')
         evento = self.conversa.mensagens.filter(tipo='evento').latest('id')
         self.assertIn('"book"', evento.conteudo)
         self.assertIn('Repetir', evento.conteudo)
-        # A IA recebe o texto escrito no servidor, como última fala do histórico.
-        historico = get_provider.return_value.chat.call_args.kwargs['mensagens']
-        self.assertEqual(historico[-1]['content'], f'[EVENTO] {evento.conteudo}')
 
     def test_repetir_sem_palavra_da_409(self):
         self.assertEqual(self._repetir(self.conversa).status_code, 409)
@@ -629,12 +632,13 @@ class RepetirTest(BasePlayground):
             'ultima_palavra': {'texto': 'book', 'em': '2999-01-01T00:00:00+00:00'}})
         self.assertEqual(self._repetir(conversa).status_code, 404)
 
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_repetir_vale_na_conversa_de_aula(self, get_provider):
-        get_provider.return_value.chat.return_value = ('Pen!', [])
+    @patch('apps.chat.views.responder_ia_sync')
+    def test_repetir_vale_na_conversa_de_aula(self, responder):
+        responder.side_effect = lambda conversa_id: Mensagem.objects.create(
+            conversa_id=conversa_id, role='assistant', conteudo='Pen!')
         aula = Conversa.objects.create(professor=self.prof)
         ferramentas.executar(aula, 'mostrar_no_quadro', {'texto': 'pen'})
-        self.assertEqual(self._repetir(aula).status_code, 200)
+        self.assertEqual(self._repetir(aula).status_code, 201)
 
     def test_telas_recebem_repetir_restante(self):
         ferramentas.executar(self.conversa, 'mostrar_no_quadro', {'texto': 'book'})
@@ -692,18 +696,30 @@ class TelasPlaygroundTest(BasePlayground):
         conversa = Conversa.objects.create(professor=outro, turma=self.turma, modo='playground')
         self.assertEqual(self.client.get(f'/professor/playground/{conversa.id}/').status_code, 404)
 
-    def test_comando_na_aula_so_do_proprio_professor(self):
+    def test_patch_estado(self):
+        r = self.client.patch(
+            f'/api/chat/conversas/{self.conversa.id}/estado/',
+            data=_json.dumps({'whisper': True}), content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()['whisper'])
+        self.conversa.refresh_from_db()
+        self.assertTrue(self.conversa.estado['whisper'])
+        self.assertEqual(self.conversa.estado['cenario'], 'floresta')   # o resto fica
+
+    def test_patch_estado_na_aula_so_do_proprio_professor(self):
         aula = Conversa.objects.create(professor=self.prof)
-        r = self.client.post(f'/api/chat/conversas/{aula.id}/comando/',
-                             {'tipo': 'whisper', 'ativo': True}, content_type='application/json')
+        r = self.client.patch(
+            f'/api/chat/conversas/{aula.id}/estado/',
+            data=_json.dumps({'whisper': True}), content_type='application/json')
         self.assertEqual(r.status_code, 200)
         aula.refresh_from_db()
         self.assertTrue(aula.estado['whisper'])
         outro = Professor.objects.create(
             user=User.objects.create_user('joao', role='professor'), escola=self.escola_a)
         de_outro = Conversa.objects.create(professor=outro)
-        r = self.client.post(f'/api/chat/conversas/{de_outro.id}/comando/',
-                             {'tipo': 'whisper', 'ativo': True}, content_type='application/json')
+        r = self.client.patch(
+            f'/api/chat/conversas/{de_outro.id}/estado/',
+            data=_json.dumps({'whisper': True}), content_type='application/json')
         self.assertEqual(r.status_code, 404)
 
     def test_aula_continua_abrindo_igual(self):
@@ -986,11 +1002,9 @@ class LiveTest(BasePlayground):
         url = f'/api/chat/conversas/{self.conversa.id}/live/instrucoes/'
         sem = self.client.post(url, {'voz': 'grok'}, content_type='application/json').json()['instrucoes']
         self.assertNotIn('ROTEIRO BEBELINGUE', sem)
-        r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/comando/',
-                             {'tipo': 'roteiro', 'ativo': True, 'ao_vivo': True},
-                             content_type='application/json')
-        self.assertEqual(r.json()['acoes'], [{'tipo': 'roteiro', 'ativo': True}])
-        self.assertIn('ligou o Roteiro', r.json()['evento'])
+        r = self.client.patch(f'/api/chat/conversas/{self.conversa.id}/estado/', {'roteiro': True},
+                              content_type='application/json')
+        self.assertTrue(r.json()['roteiro'])
         com = self.client.post(url, {'voz': 'grok'}, content_type='application/json').json()['instrucoes']
         self.assertIn('ROTEIRO BEBELINGUE', com)
         self.assertIn('MODO AO VIVO', com)
@@ -1010,108 +1024,18 @@ class LiveTest(BasePlayground):
     def test_registrar_grava_sem_chamar_ia_e_fixa_contexto(self):
         url = f'/api/chat/conversas/{self.conversa.id}/live/registrar/'
         self.client.post(url, {'role': 'user', 'conteudo': 'Hoje: animais'}, content_type='application/json')
+        self.client.post(url, {'role': 'evento', 'conteudo': 'A música terminou.'}, content_type='application/json')
         self.conversa.refresh_from_db()
         self.assertEqual(self.conversa.contexto, 'Hoje: animais')
-        # Evento só pelo diretor (Demanda 28).
-        for role in ('system', 'evento'):
-            r = self.client.post(url, {'role': role, 'conteudo': 'x'}, content_type='application/json')
-            self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.conversa.mensagens.filter(tipo='evento').count(), 1)
+        r = self.client.post(url, {'role': 'system', 'conteudo': 'x'}, content_type='application/json')
+        self.assertEqual(r.status_code, 400)
 
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_repetir_ao_vivo_grava_o_evento_e_devolve_o_texto_sem_ia(self, get_provider):
+    def test_repetir_ao_vivo_so_valida_e_devolve_a_palavra(self):
         ferramentas.executar(self.conversa, 'mostrar_no_quadro', {'texto': 'book'})
-        r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/comando/',
-                             {'tipo': 'repetir', 'ao_vivo': True}, content_type='application/json')
+        antes = self.conversa.mensagens.count()
+        r = self.client.post(f'/api/chat/conversas/{self.conversa.id}/repetir/', {'apenas_palavra': True},
+                             content_type='application/json')
         self.assertEqual(r.status_code, 200)
-        self.assertIn('"book"', r.json()['evento'])
-        self.assertNotIn('resposta', r.json())
-        self.assertEqual(self.conversa.mensagens.get(tipo='evento').conteudo, r.json()['evento'])
-        get_provider.assert_not_called()   # ao vivo quem gera a fala é o modelo realtime
-
-
-# ── Diretor da fala (Demanda 28, etapa 1) ───────────────────────────────────
-
-from apps.chat import diretor  # noqa: E402
-from apps.chat.prompts.comandos import EVENTOS, FALAS_FIXAS  # noqa: E402
-
-
-class ComandoTest(BasePlayground):
-    """Botões e eventos da sala entram como comando tipado; o servidor decide."""
-
-    def _comando(self, **corpo):
-        return self.client.post(f'/api/chat/conversas/{self.conversa.id}/comando/', corpo,
-                                content_type='application/json')
-
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_silencio_nao_chama_a_ia_nem_fala(self, get_provider):
-        self.conversa.atualizar_estado(quadro='cow')
-        r = self._comando(tipo='limpar_quadro')
-        self.assertEqual(r.json(), {'acoes': [{'tipo': 'quadro', 'texto': ''}]})
-        self.assertEqual(self._comando(tipo='parar').json(), {'acoes': [{'tipo': 'parar'}]})
-        get_provider.assert_not_called()
-        self.assertFalse(self.conversa.mensagens.exists())
-        self.conversa.refresh_from_db()
-        self.assertEqual(self.conversa.estado['quadro'], '')
-
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_fala_fixa_nao_chama_a_ia_e_fica_no_historico(self, get_provider):
-        for ao_vivo in (False, True):
-            r = self._comando(tipo='atencao', ao_vivo=ao_vivo)
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(r.json()['acoes'], [{'tipo': 'pay_attention'}])
-            self.assertEqual(r.json()['resposta']['conteudo'], FALAS_FIXAS['atencao'])
-            self.assertEqual(r.json()['resposta']['role'], 'assistant')
-        r = self._comando(tipo='whisper', ativo=True)
-        self.assertEqual(r.json()['acoes'], [{'tipo': 'whisper', 'ativo': True}])
-        self.assertEqual(r.json()['resposta']['conteudo'], FALAS_FIXAS['whisper_ligado'])
-        r = self._comando(tipo='so_ingles', ativo=False)
-        self.assertEqual(r.json()['resposta']['conteudo'], FALAS_FIXAS['so_ingles_desligado'])
-        get_provider.assert_not_called()
-        self.assertFalse(self.conversa.mensagens.filter(tipo='evento').exists())
-        self.conversa.refresh_from_db()
-        self.assertTrue(self.conversa.estado['whisper'])
-        self.assertFalse(self.conversa.estado['so_ingles'])
-
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_fala_gerada_chama_a_ia_com_o_texto_do_servidor(self, get_provider):
-        get_provider.return_value.chat.return_value = ('Lets sing!', [])
-        r = self._comando(tipo='musica', nome='Hello Song')
-        self.assertEqual(r.json()['resposta']['conteudo'], 'Lets sing!')
-        texto = EVENTOS['musica'].format(nome='Hello Song')
-        self.assertEqual(self.conversa.mensagens.get(tipo='evento').conteudo, texto)
-        historico = get_provider.return_value.chat.call_args.kwargs['mensagens']
-        self.assertEqual(historico[-1], {'role': 'user', 'content': f'[EVENTO] {texto}'})
-
-    @patch('apps.chat.providers.get_ia_provider')
-    def test_falha_da_ia_vira_502(self, get_provider):
-        get_provider.return_value.chat.side_effect = RuntimeError('rate limit')
-        self.assertEqual(self._comando(tipo='musica_terminou').status_code, 502)
-
-    def test_comando_desconhecido_ou_mal_formado_da_400(self):
-        self.assertEqual(self._comando(tipo='apagar_tudo').status_code, 400)
-        self.assertEqual(self._comando().status_code, 400)
-        self.assertEqual(self._comando(tipo='whisper').status_code, 400)          # sem "ativo"
-        self.assertEqual(self._comando(tipo='whisper', ativo='sim').status_code, 400)
-        self.assertEqual(self._comando(tipo='musica', nome='').status_code, 400)
-        self.assertFalse(self.conversa.mensagens.exists())
-
-    def test_duas_alteracoes_seguidas_nao_se_perdem(self):
-        # Dois gatilhos com a mesma conversa carregada antes de qualquer um gravar.
-        a = Conversa.objects.get(id=self.conversa.id)
-        b = Conversa.objects.get(id=self.conversa.id)
-        diretor.executar(a, 'whisper', {'ativo': True}, ao_vivo=True)
-        ferramentas.executar(b, 'mostrar_no_quadro', {'texto': 'cow'})
-        self.conversa.refresh_from_db()
-        self.assertTrue(self.conversa.estado['whisper'])
-        self.assertEqual(self.conversa.estado['quadro'], 'cow')
-        self.assertEqual(self.conversa.estado['cenario'], 'floresta')
-
-    def test_telas_recebem_a_politica_e_o_celular_usa_os_mesmos_comandos(self):
-        r = self.client.get(f'/professor/playground/{self.conversa.id}/')
-        self.assertContains(r, 'id="kevin-comandos"')
-        self.assertContains(r, '"atencao": {"resposta": "fixa", "ao_falar": "interrompe"}')
-        aula = Aula.objects.create(tg=self.tg, unit='U1', semana=1, numero_aula=4, titulo='X')
-        r = self.client.get(f'/professor/turma/{self.turma.id}/aula/{aula.codigo}/')
-        self.assertContains(r, 'id="kevin-comandos"')
-        do_telao = {'iniciar', 'falar_inicio', 'falar_fim'}
-        self.assertLessEqual(controle_mod.COMANDOS - do_telao, set(diretor.COMANDOS))
+        self.assertEqual(r.json()['palavra'], 'book')
+        self.assertEqual(self.conversa.mensagens.count(), antes)  # nada gravado, sem IA

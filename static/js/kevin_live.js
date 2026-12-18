@@ -52,7 +52,6 @@
     ok: false,
     gravando: false, pensando: false, falando: false, maosLivres: false,
     resposta: null,
-    literal: false,          // a próxima resposta é uma fala de dizer(), já gravada por quem chamou
     el: { tokens: [], ws: null, fila: [], proximo: 0, fontes: [], fimTimer: null, saida: null, voiceId: '', modelId: '', protocolo: 'tts' },
   };
 
@@ -289,7 +288,6 @@
     registrar('user', texto);
   }
 
-  /** Evento da sala, com o texto escrito no servidor (diretor.py), que também já o gravou. */
   function enviarEvento(texto) {
     if (!L.ok) return;
     interromper();
@@ -297,13 +295,10 @@
     L.pensando = true;
     itemUsuario('[EVENTO] ' + texto);
     enviar({ type: 'response.create' });
+    registrar('evento', texto);
   }
 
-  /**
-   * Fala fixa (abertura do Playground, D53; botões do diretor): entra no
-   * contexto e é dita literalmente. Quem chama já gravou o histórico e mostra o
-   * balão; a resposta que repete a frase não é gravada de novo.
-   */
+  /** Fala fixa (abertura do Playground, D53): entra no contexto e é dita literalmente. */
   function dizer(texto) {
     if (!L.ok) return;
     enviar({
@@ -317,7 +312,6 @@
       elFechar();
     } else {
       L.pensando = true;
-      L.literal = true;
       enviar({
         type: 'response.create',
         response: {
@@ -397,8 +391,7 @@
       case 'response.created':
         mostrarTranscricao();
         L.resposta = { id: e.response && e.response.id, chamadas: [], acoesDepois: [], texto: '',
-          temFala: false, precisaContinuar: false, cancelada: false, terminou: false, literal: L.literal };
-        L.literal = false;
+          temFala: false, precisaContinuar: false, cancelada: false, terminou: false };
         if (L.voz === 'kevin') elAbrir();
         break;
 
@@ -430,7 +423,7 @@
       case 'response.output_audio_transcript.done': {
         const texto = (e.text || e.transcript || (r && r.texto) || '').trim();
         if (L.voz === 'kevin') elFechar();
-        if (texto && !(r && (r.cancelada || r.literal))) { L.g.appendMessage('assistant', texto); registrar('assistant', texto); }
+        if (texto && !(r && r.cancelada)) { L.g.appendMessage('assistant', texto); registrar('assistant', texto); }
         break;
       }
 

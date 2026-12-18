@@ -1,4 +1,4 @@
-from django.db import models, transaction
+from django.db import models
 
 
 class Conversa(models.Model):
@@ -59,19 +59,6 @@ class Conversa(models.Model):
     @property
     def eh_playground(self):
         return self.modo == self.Modo.PLAYGROUND
-
-    def atualizar_estado(self, **mudancas):
-        """A única escrita do `estado` (ferramentas da IA e comandos da sala).
-
-        Trava a linha, relê e mescla só as chaves que mudaram: regravar o
-        dicionário que estava em memória apagava o que outro gatilho tivesse
-        gravado no meio (Demanda 28).
-        """
-        with transaction.atomic():
-            estado = Conversa.objects.select_for_update().values_list('estado', flat=True).get(pk=self.pk)
-            estado = {**(estado or {}), **mudancas}
-            Conversa.objects.filter(pk=self.pk).update(estado=estado)
-        self.estado = estado
 
     def registrar_contexto(self, mensagem, texto=None):
         """Fixa a 1ª resposta do Teacher como contexto da sessão (D49).
@@ -147,8 +134,9 @@ class ControleRemoto(models.Model):
     O telão busca a fila a cada poucos centésimos de segundo e executa, e de
     volta publica o próprio estado em `estado_telao` para o celular mostrar.
 
-    Fila numa linha própria, e não em `Conversa.estado`: o `estado` é da sala
-    (o que o Kevin sabe), a fila é do transporte entre celular e telão.
+    Fila numa linha própria, e não em `Conversa.estado`, de propósito: as
+    ferramentas da IA regravam o `estado` inteiro no fim de uma resposta, e um
+    comando que chegasse no meio seria apagado.
     """
     conversa = models.OneToOneField(
         Conversa, on_delete=models.CASCADE, related_name='controle',

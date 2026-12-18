@@ -2386,12 +2386,10 @@ região do banco, deve ficar em ~0,2–0,3 s.
 
 ## Demanda 28 — Arquitetura da fala: um diretor no servidor
 
-**Status:** 🧪 **Etapa 1 implementada em 18/12/2026**, a pedido do Paulo
-(`apps/chat/diretor.py`, `apps/chat/prompts/comandos.py`, endpoint
-`conversas/<id>/comando/`). Testes OK e botões de fala fixa conferidos no
-navegador local; **falta testar com voz real, no modo ao vivo e no celular.**
-As falas fixas são provisórias. Etapas 2 a 4 e as escolhas da seção "Decisões
-em aberto" continuam esperando.
+**Status:** 📋 Proposta de arquitetura (18/12/2026). **Nada implementado e
+nada decidido:** as escolhas da seção "Decisões em aberto" esperam o Paulo.
+Só a etapa 1 pode começar sem os roteiros da equipe pedagógica (D68), e ela
+mexe no telão, que hoje depende de autorização.
 
 > **Como** professor regente, **quero** que o Kevin reaja na hora e sempre do
 > mesmo jeito quando aperto um botão ou confirmo um passo, **para** que a aula

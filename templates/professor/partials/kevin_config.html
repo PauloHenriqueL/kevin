@@ -1,10 +1,7 @@
 {% load static kevin_assets %}
 {# Configuração do Kevin compartilhada pela aula e pelo Playground (Demanda 20). #}
-{# Recebe `conversa`, `cenario` (chave de BACKGROUND_CHOICES) e `comandos`.      #}
-{{ comandos|json_script:"kevin-comandos" }}
+{# Recebe `conversa` e `cenario` (chave de BACKGROUND_CHOICES).                  #}
 <script>
-// Política de cada botão (apps/chat/diretor.py): o telão só obedece.
-window.KEVIN_COMANDOS = JSON.parse(document.getElementById('kevin-comandos').textContent);
 window.KEVIN_CHAT_CONFIG = {
     conversaId: {{ conversa.id }},
     userInitial: "{{ user.first_name|default:user.username|make_list|first|upper }}",
@@ -15,7 +12,8 @@ window.KEVIN_CHAT_CONFIG = {
         conversa:     "/api/chat/conversas/{{ conversa.id }}/",
         stt:          "/api/chat/stt/",
         tts:          "/api/chat/tts/",
-        comando:      "/api/chat/conversas/{{ conversa.id }}/comando/",
+        estado:       "/api/chat/conversas/{{ conversa.id }}/estado/",
+        repetir:      "/api/chat/conversas/{{ conversa.id }}/repetir/",
         // Controle pelo celular (D62)
         controle:     "/api/chat/conversas/{{ conversa.id }}/controle/",
         controleSync: "/api/chat/conversas/{{ conversa.id }}/controle/sync/",
