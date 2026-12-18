@@ -38,6 +38,7 @@
   - [Demanda 24 — Botão Repetir](#demanda-24--botão-repetir) · Must
   - [Demanda 25 — Aula estruturada com os recursos do Playground](#demanda-25--aula-estruturada-com-os-recursos-do-playground) · Should
 - **[Reunião de 22/11/2026 — rumo do Kevin AI](#reunião-de-22112026--rumo-do-kevin-ai)** 📋 registrada · nada implementado
+- **[Demanda 28 — Arquitetura da fala: um diretor no servidor](#demanda-28--arquitetura-da-fala-um-diretor-no-servidor)** 📋 proposta · nada decidido
 - [Decisões registradas](#decisões-registradas)
 - [Considerado e adiado](#considerado-e-adiado)
 - [Riscos aceitos](#riscos-aceitos)
@@ -2382,6 +2383,101 @@ está bloqueada: a API respondeu "Custom voices are not enabled for this team".
 com o Neon (Ohio) a cada requisição — 1,2 s de conexão + ~0,18 s por query.
 Por isso a fila do celular leva ~1,2 s por busca no local; no Render, na mesma
 região do banco, deve ficar em ~0,2–0,3 s.
+
+## Demanda 28 — Arquitetura da fala: um diretor no servidor
+
+**Status:** 📋 Proposta de arquitetura (18/12/2026). **Nada implementado e
+nada decidido:** as escolhas da seção "Decisões em aberto" esperam o Paulo.
+Só a etapa 1 pode começar sem os roteiros da equipe pedagógica (D68), e ela
+mexe no telão, que hoje depende de autorização.
+
+> **Como** professor regente, **quero** que o Kevin reaja na hora e sempre do
+> mesmo jeito quando aperto um botão ou confirmo um passo, **para** que a aula
+> flua sem eu esperar nem corrigir o Kevin na frente da turma.
+
+### Diagnóstico (lido no código em 18/12/2026)
+
+Ninguém no backend decide quando o Kevin fala. Todo gatilho vira um texto em
+linguagem natural entregue à IA, que decide tudo de novo.
+
+| # | Problema | Onde |
+|---|---|---|
+| 1 | Botão vira mensagem falsa de usuário: `PATCH estado/` e depois um evento em texto, que custa um turno inteiro de IA. O botão Atenção pede à IA que chame `pay_attention` em vez de fazer o gesto | `kevin_chat.js` (`enviarEvento`), `AtualizarEstadoView` |
+| 2 | Prompt fora de `apps/chat/`: os textos dos eventos estão no JS e numa view. Contradiz a regra de fonte única | `kevin_chat.js` linhas 1257, 1291, 1320, 1382, 1427; `views.py` (`RepetirPalavraView`) |
+| 3 | Dois orquestradores: o laço de ferramentas roda no servidor no modo tradicional e no navegador no ao vivo. Regras diferentes: no tradicional o botão espera a vez, no ao vivo interrompe a fala | `providers/ia.py`; `kevin_live.js` |
+| 4 | O progresso da aula (bloco, termo, rodada) só existe na memória da IA. Origem do "anuncia e não faz", do pular rodada e do conflito duas vezes × 7 rodadas | `Conversa.estado` não guarda o passo |
+| 5 | Fala e ação são soltas: texto + lista de `acoes`, com a ordem (música depois, resto antes) fixa no JS | `pgResponder`, `executarFerramenta` |
+| 6 | Latência estrutural do tradicional (9–12 s contra 1,6 s no Live, medido em 23/11). O histórico vai inteiro a cada turno, sem teto. No ao vivo, o ESTADO DA SALA das instruções só é atualizado no botão Roteiro | `_montar_historico`; `live.instrucoes` |
+| 7 | `Conversa.estado` é regravado inteiro por ferramentas e pelo `PATCH`: dois gatilhos próximos podem se apagar | `_salvar_estado`, `AtualizarEstadoView` |
+
+### Proposta
+
+O servidor decide **o quê** e **quando**; o navegador executa o **como**
+(transporte de áudio). O áudio continua indo direto do navegador para
+OpenAI/ElevenLabs: não exige Redis, Channels nem conexão longa no Render.
+
+1. **Uma entrada só.** Os quatro gatilhos (fala do professor, botão, evento da
+   sala, avanço do roteiro) entram como **comando tipado**, por exemplo
+   `{"tipo": "whisper", "ativo": true}`. O celular já usa esse contrato
+   (`COMANDOS` em `controle.py`); o telão passa a usar o mesmo.
+2. **Política por comando, declarada no backend.** Cada comando diz o efeito no
+   estado, o tipo de resposta e o que fazer se o Kevin estiver falando
+   (interrompe, entra na fila ou é descartado).
+
+   | Resposta | Exemplos | IA |
+   |---|---|---|
+   | Silêncio | limpar o quadro, parar | não |
+   | Fala fixa (modelo com lacunas) | atenção, liga/desliga Whisper, Repetir, rodadas de repetição, abertura | não: direto ao TTS |
+   | Fala gerada | pergunta aberta do professor, correção, improviso | sim |
+
+3. **A resposta é uma pauta ordenada**, no lugar de texto + ações soltas:
+
+   ```json
+   [{"gesto": "pay_attention"},
+    {"fala": "Nariz em inglês é", "idioma": "pt"},
+    {"quadro": "nose"},
+    {"fala": "Nose!", "idioma": "en"},
+    {"espera": "professor"}]
+   ```
+
+   O campo `idioma` é o "multilíngue com marcação" do teste da D69.
+4. **O roteiro vira máquina de estados** em `Conversa.estado` (bloco, passo,
+   termo, rodada). A IA recebe só o passo atual. O formato
+   `Professor: / Kevin: / Aluno:` da D68 já descreve isso.
+
+### Sobre as alternativas levantadas
+
+| Ideia | Avaliação |
+|---|---|
+| Mais function tools | Não como regra: hoje a IA decide demais, e cada ferramenta com `precisa_continuar` custa uma segunda rodada. Uma só a acrescentar: `concluir_passo`, chamada quando o professor confirma por voz, que devolve a instrução do próximo passo |
+| Mensagem em JSON com função específica | Sim: é o núcleo (comando tipado na entrada, pauta na saída) |
+| Guardrails | Em código, não com uma segunda IA. Validar depois da geração obriga a esperar o texto inteiro e acaba com o streaming; preferir restringir por construção |
+| Saída estruturada no ao vivo | Dúvida real: fala em JSON pode quebrar o streaming de texto para a ElevenLabs. Testar antes de decidir |
+
+### Etapas sugeridas
+
+1. Comandos tipados, tabela de política e fala fixa. Tira os prompts do JS. Não
+   muda o texto dos prompts nem o comportamento pedagógico.
+2. Máquina de estados do roteiro. **Depende dos roteiros da D68.**
+3. Pauta ordenada com `idioma`. Depende do teste de streaming acima.
+4. Live com a voz do Kevin como padrão, tradicional como reserva.
+
+### Critérios de aceite (etapa 1)
+
+- Nenhum texto de evento para a IA no JS nem em view: todos em `apps/chat/`.
+- Botão com resposta de silêncio ou fala fixa não chama a IA.
+- O mesmo botão se comporta igual no modo tradicional e no ao vivo, inclusive
+  quando o Kevin está falando.
+- Dois comandos seguidos não perdem alteração de estado.
+
+### Decisões em aberto (do Paulo)
+
+- Autorizar a etapa 1, que altera o telão.
+- Quais botões respondem com fala fixa e com que texto (pedagogia: equipe da
+  Bebelingue).
+- Tornar o Live o padrão (etapa 4) e o destino do modo tradicional.
+- Contradiz, se aprovada: a parte da D51 em que a IA decide o uso de toda
+  ferramenta, e o desenho da D59 em que o Repetir passa pela IA.
 
 ---
 
