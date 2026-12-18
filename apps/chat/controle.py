@@ -24,6 +24,9 @@ MAX_COMANDOS_GUARDADOS = 50
 # Sem notícia há mais que isso, o outro lado conta como desconectado.
 ONLINE_SEGUNDOS = 6
 
+# Os três primeiros são do telão (microfone e início). Os outros são comandos
+# da sala com o mesmo nome dos do diretor (diretor.py): o telão os repassa a
+# ele, como faz com os próprios botões.
 COMANDOS = {
     'iniciar',        # Começar / Iniciar aula
     'falar_inicio',   # botão de falar apertado: o telão abre o microfone

@@ -37,15 +37,9 @@ class ConversaDetailSerializer(ConversaSerializer):
 
 class EnviarMensagemSerializer(serializers.Serializer):
     conteudo = serializers.CharField()
+    # Evento da sala não entra por aqui: o texto dele é escrito no servidor
+    # (diretor.py, Demanda 28).
     tipo = serializers.ChoiceField(
-        choices=Mensagem.TipoChoices.choices,
+        choices=[Mensagem.TipoChoices.TEXTO, Mensagem.TipoChoices.AUDIO],
         default='texto',
     )
-
-
-class AtualizarEstadoSerializer(serializers.Serializer):
-    """Botões do professor no Playground (Demanda 20). Só os campos enviados mudam."""
-    whisper = serializers.BooleanField(required=False)
-    so_ingles = serializers.BooleanField(required=False)
-    roteiro = serializers.BooleanField(required=False)
-    quadro = serializers.CharField(required=False, allow_blank=True, max_length=40)

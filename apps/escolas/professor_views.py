@@ -6,6 +6,7 @@ from django.views import View
 from django.views.generic import ListView, TemplateView
 
 from apps.accounts.mixins import ProfessorRequiredMixin
+from apps.chat.diretor import politicas
 from apps.chat.models import Conversa, Mensagem
 from apps.curriculo.models import Atividade, Aula, AulaTurma
 
@@ -208,6 +209,7 @@ class AulaDetailView(ProfessorRequiredMixin, TemplateView):
         ctx['musicas'] = [
             {'nome': a.nome, 'url': a.arquivo_url} for a in catalogo_musicas(conversa)
         ]
+        ctx['comandos'] = politicas()
 
         # Modo demo (respostas locais, sem IA) SÓ quando o plano não tem chave
         # de IA — em produção, com a chave preenchida, o chat usa o Kevin real.
@@ -480,5 +482,6 @@ class PlaygroundSessaoView(ProfessorRequiredMixin, TemplateView):
         ctx['musicas'] = [
             {'nome': a.nome, 'url': a.arquivo_url} for a in catalogo_musicas(conversa)
         ]
+        ctx['comandos'] = politicas()
         ctx['kevin_demo_mode'] = _kevin_demo_mode(conversa.turma)
         return ctx
